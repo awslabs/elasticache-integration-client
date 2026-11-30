@@ -1,9 +1,7 @@
 # ElastiCache Integrations .NET foundation
 
-This directory contains the `net8.0` project scaffold and AWS SDK for .NET
-DynamoDB interception seam. It intentionally has no cache protocol, transport,
-authentication, routing policy, resilience, packaging, or publishing
-implementation.
+This directory contains the `net8.0` project scaffold, AWS SDK for .NET
+DynamoDB interception seam, and the RESP codec used by the cache client.
 
 `Install` and `Attach` take the AWS SDK's `ClientConfig` base type. DynamoDB is
 the service covered by this foundation's tests. `CreateDynamoDBClient` provides
