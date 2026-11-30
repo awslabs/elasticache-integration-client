@@ -61,14 +61,17 @@ jobs:
           done
 
   # Report when a tracked file uses an internal term. The patterns come from the
-  # DENYLIST repository secret, so they stay out of the public repository. Fork
-  # pull requests get no secrets, so this job skips them. The push to main still
-  # checks merged content. The ci aggregate job does not need this job, so a
-  # failed run does not block merge.
+  # DENYLIST repository secret, so they stay out of the public repository.
+  # Fork pull requests and pull request runs triggered by Dependabot cannot
+  # access Actions secrets. Dependabot updates dependency metadata and action
+  # versions, so its changes are unlikely to introduce internal terms. Pushes
+  # still check merged content. The ci aggregate job does not need this job,
+  # so a failed run does not block merge.
   denylist:
     if: >-
       github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -168,7 +171,7 @@ jobs:
           persist-credentials: false
 
       - name: Review dependency changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
           # GitHub processes the submitted Gradle graph asynchronously.

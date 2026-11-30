@@ -647,8 +647,9 @@ export class ElastiCacheIntegrationsSession {
 
   private async initialize(
     connector: ElastiCacheIntegrationsConnector,
+    background: boolean,
   ): Promise<{ config: ResolvedConfig; evaluator: PredicateEvaluator }> {
-    await connector.connect();
+    await connector.connect({ background });
     await connector.handshake();
     const [command, args] = serializeConfig(this.overrides);
     const reply = await connector.execute(command, ...args);
@@ -673,15 +674,18 @@ export class ElastiCacheIntegrationsSession {
     timeout: number,
     timeoutMessage: string,
   ): Promise<{ config: ResolvedConfig; evaluator: PredicateEvaluator }> {
+    // During recovery, requests waiting for a connection have their own referenced timers.
+    const background = this.state === "open";
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        this.initialize(connector),
+        this.initialize(connector, background),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             connector.destroy();
             reject(new ElastiCacheIntegrationsConnectionError(timeoutMessage));
           }, timeout);
+          if (background) timer.unref?.();
         }),
       ]);
     } finally {
@@ -835,6 +839,9 @@ export class ElastiCacheIntegrationsSession {
           return;
         }
         const timer = setTimeout(finishResolve, delay);
+        // Startup still needs to settle install(). During recovery, requests waiting for
+        // a connection have their own referenced timers.
+        if (this.state === "open") timer.unref?.();
         const finish = () => {
           clearTimeout(timer);
           signal.removeEventListener("abort", finishReject);
