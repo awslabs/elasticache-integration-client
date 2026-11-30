@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { createServer } from "node:net";
 
 import { describe, expect, it, vi } from "vitest";
@@ -1652,7 +1655,7 @@ describe("ElastiCacheIntegrationsSession", () => {
     initial.fail();
 
     const deadlines = session as unknown as { readyDeadline: number; fallbackDeadline: number };
-    expect(deadlines.fallbackDeadline - deadlines.readyDeadline).toBe(1_000);
+    expect(deadlines.fallbackDeadline).toBe(deadlines.readyDeadline + 1_000);
     await session.close();
   });
 

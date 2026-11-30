@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package software.amazon.elasticache.integrations.session;
 
 import java.lang.reflect.InvocationTargetException;
@@ -69,6 +72,11 @@ final class ElastiCacheIntegrationsAsyncInterceptor implements ExecutionIntercep
     public SdkHttpFullRequest modifyHttpRequest(
             Context.ModifyHttpRequest context, ExecutionAttributes executionAttributes) {
         SdkHttpFullRequest sdkRequest = (SdkHttpFullRequest) context.httpRequest();
+        if (ElastiCacheIntegrationsRequestContext.hasCredentialsOverride(context.request())) {
+            LOGGER.fine("Request overrides credentials; passing through to the service");
+            requestContext.capturePassThrough(executionAttributes);
+            return sdkRequest;
+        }
         if (!context
                 .asyncRequestBody()
                 .map(ElastiCacheIntegrationsAsyncInterceptor::isCarriableBody)

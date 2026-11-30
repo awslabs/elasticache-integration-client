@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package software.amazon.elasticache.integrations.connection;
 
 import java.io.Closeable;
@@ -955,6 +958,7 @@ public class ElastiCacheIntegrationsConnector implements Closeable {
                     }
                 case FATAL:
                     markDead();
+                    pending.failAll(new ElastiCacheIntegrationsConnectionLost("connection closed"));
                     throw timeout;
                 default:
                     throw new IllegalStateException("Unknown timeout disposition: " + disposition);
