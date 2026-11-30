@@ -1,13 +1,13 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using Amazon.DynamoDBv2;
+using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations;
 
 /// <summary>
 /// A thread-safe interceptor installation that can be attached to multiple
-/// DynamoDB configurations.
+/// AWS SDK client configurations.
 /// </summary>
 public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposable
 {
@@ -31,7 +31,7 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
     public bool IsDisposed => !_accepting;
 
     /// <summary>Attaches this integration before an SDK client is constructed.</summary>
-    public void Attach(AmazonDynamoDBConfig config)
+    public void Attach(ClientConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         lock (_gate)
@@ -40,7 +40,7 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
             if (config.HttpClientFactory is not null)
             {
                 throw new ElastiCacheIntegrationsConfigurationException(
-                    "The DynamoDB config already has an HttpClientFactory; the integration cannot replace it.");
+                    "The AWS SDK client configuration already has an HttpClientFactory; the integration cannot replace it.");
             }
 
             config.HttpClientFactory = new ElastiCacheIntegrationsHttpClientFactory(this, _originHandler);

@@ -6,16 +6,16 @@ using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations;
 
-/// <summary>Installs an HTTP interceptor into AWS SDK DynamoDB clients.</summary>
+/// <summary>Installs an HTTP interceptor into AWS SDK clients.</summary>
 public static class ElastiCacheIntegrationsClient
 {
     /// <summary>
-    /// Installs <paramref name="interceptor"/> into a DynamoDB configuration.
+    /// Installs <paramref name="interceptor"/> into an AWS SDK client configuration.
     /// The returned handle owns the interceptor; the caller continues to own
     /// <paramref name="originHandler"/>.
     /// </summary>
     public static ElastiCacheIntegrationsHandle Install(
-        AmazonDynamoDBConfig config,
+        ClientConfig config,
         IElastiCacheIntegrationsRequestInterceptor interceptor,
         HttpMessageHandler? originHandler = null)
     {

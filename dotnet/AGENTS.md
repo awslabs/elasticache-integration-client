@@ -30,6 +30,6 @@ Run from this directory:
   a request through to the SDK's origin handler.
 - Keep the integration thread safe and make ownership of interceptors and
   origin handlers explicit.
-- Reject an `AmazonDynamoDBConfig` that already has an `HttpClientFactory`.
+- Reject a `ClientConfig` that already has an `HttpClientFactory`.
 - Do not classify operations or interpret request bodies in this foundation.
 - Prefer focused, hermetic tests with in-memory handlers.

@@ -21,7 +21,8 @@ public sealed class IntegrationFoundationTests
         var origin = new RecordingOrigin("origin");
         var interceptor = new RecordingInterceptor(_ => Response("intercepted"));
         var config = Config();
-        await using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
+        ClientConfig sdkConfig = config;
+        await using var handle = ElastiCacheIntegrationsClient.Install(sdkConfig, interceptor, origin);
         using var client = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), config);
 
         var response = await GetAsync(client);
@@ -113,7 +114,8 @@ public sealed class IntegrationFoundationTests
             interceptor,
             origin);
 
-        handle.Attach(second);
+        ClientConfig sdkConfig = second;
+        handle.Attach(sdkConfig);
         using var firstClient = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), first);
         using var secondClient = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), second);
 
