@@ -442,6 +442,7 @@ export class ElastiCacheIntegrationsConnector {
   private socket: ConnectedSocket | undefined;
   private openingSocket: ConnectedSocket | undefined;
   private inFlightCommands = 0;
+  private backgroundInitialization = false;
   // Kept while the reader is active so close() can still await it after destroy().
   private readerTask: Promise<void> | undefined;
   private readonly pending: PendingRequests;
@@ -474,8 +475,8 @@ export class ElastiCacheIntegrationsConnector {
     this.authProvider = options.authProvider;
   }
 
-  /** Open the socket, perform TLS when enabled, and start the background reader. */
-  async connect(): Promise<void> {
+  /** Open the socket and start the reader. Background initialization stays unref'd until ready. */
+  async connect({ background = false }: { background?: boolean } = {}): Promise<void> {
     if (this.closed) {
       throw new ElastiCacheIntegrationsError("ElastiCacheIntegrationsConnector used after close()");
     }
@@ -491,6 +492,7 @@ export class ElastiCacheIntegrationsConnector {
     }
 
     this.connecting = true;
+    this.backgroundInitialization = background;
     let socket: ConnectedSocket | undefined;
     try {
       socket = await this.openTcp();
@@ -766,7 +768,8 @@ export class ElastiCacheIntegrationsConnector {
     frame: Buffer,
     pending: PendingRequest,
   ): Promise<RespValue> {
-    if (this.inFlightCommands++ === 0) socket.ref();
+    const keepAlive = !this.backgroundInitialization;
+    if (keepAlive && this.inFlightCommands++ === 0) socket.ref();
     // This is the local write/drain boundary, not an acknowledgement from the server.
     let writeCompleted = false;
     try {
@@ -795,7 +798,7 @@ export class ElastiCacheIntegrationsConnector {
       await this.close();
       throw failure;
     } finally {
-      if (--this.inFlightCommands === 0) socket.unref();
+      if (keepAlive && --this.inFlightCommands === 0) socket.unref();
     }
   }
 
@@ -805,6 +808,7 @@ export class ElastiCacheIntegrationsConnector {
    */
   markReady(): void {
     this.ready = true;
+    this.backgroundInitialization = false;
   }
 
   /** Select the response timeout for a command. Send/drain waits stay on requestTimeout. */
@@ -827,6 +831,7 @@ export class ElastiCacheIntegrationsConnector {
           new ElastiCacheIntegrationsTimeoutError(`send timed out after ${this.requestTimeout}ms`),
         );
       }, this.requestTimeout);
+      if (this.backgroundInitialization) timer.unref?.();
 
       const cleanup = () => {
         clearTimeout(timer);
@@ -870,6 +875,13 @@ export class ElastiCacheIntegrationsConnector {
         socket.destroy();
         finish(error);
       }, this.connectionTimeout);
+      const unrefSocket = () => socket.unref();
+      if (this.backgroundInitialization) {
+        unrefSocket();
+        // Node can replace the TCP handle when trying the next address for a hostname.
+        socket.on("connectionAttempt", unrefSocket);
+        timer.unref?.();
+      }
 
       const finish = (value: Socket | Error) => {
         if (settled) return;
@@ -879,6 +891,7 @@ export class ElastiCacheIntegrationsConnector {
         socket.removeListener("error", onError);
         socket.removeListener("close", onClose);
         socket.removeListener("timeout", onTimeout);
+        socket.removeListener("connectionAttempt", unrefSocket);
         if (value instanceof Error) reject(value);
         else resolve(value);
       };
@@ -939,6 +952,10 @@ export class ElastiCacheIntegrationsConnector {
         secured.destroy();
         finish(error);
       }, this.connectionTimeout);
+      if (this.backgroundInitialization) {
+        secured.unref();
+        timer.unref?.();
+      }
 
       const finish = (value: TLSSocket | Error) => {
         if (settled) return;
@@ -1141,6 +1158,7 @@ export class ElastiCacheIntegrationsConnector {
           new ElastiCacheIntegrationsTimeoutError(`request timed out after ${reportedTimeoutMs}ms`),
         );
       }, waitMs);
+      if (this.backgroundInitialization) timer.unref?.();
 
       response.then(
         (value) => {

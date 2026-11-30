@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { MockCache, Reply } from "./mock-cache.js";
 
@@ -41,7 +41,11 @@ afterAll(async () => {
   if (buildDir !== undefined) await rm(buildDir, { recursive: true, force: true });
 });
 
-async function expectScriptToExit(cache: MockCache, script: string): Promise<void> {
+async function expectScriptToExit(
+  cache: MockCache,
+  script: string,
+  { connectionTimeout = 1_000, processTimeout = 8_000 } = {},
+): Promise<void> {
   await cache.start();
   try {
     const entry = pathToFileURL(join(buildDir!, "index.js")).href;
@@ -65,17 +69,18 @@ async function expectScriptToExit(cache: MockCache, script: string): Promise<voi
             endpoint: ${JSON.stringify(cache.endpoint)},
             cacheName: "test-cache",
             caCerts: ${JSON.stringify(caCerts)},
-            clientConfiguration: { connectionTimeout: 1_000, fallbackDuration: 0 },
+            clientConfiguration: { connectionTimeout: ${connectionTimeout}, fallbackDuration: 0 },
           });
-          const getItem = () => client.send(
+          const getItem = (abortSignal) => client.send(
             new GetItemCommand({ TableName: "Users", Key: { id: { S: "42" } } }),
+            { abortSignal },
           );
 
           ${script}
           console.log("done");
         `,
       ],
-      { cwd: packageDir, timeout: 8_000 },
+      { cwd: packageDir, timeout: processTimeout },
     );
     expect(stdout.trim()).toBe("done");
   } finally {
@@ -122,6 +127,37 @@ it("exits during reconnect backoff after a request waits out the outage", async 
     `,
   );
 }, 10_000);
+
+it.each(["hello", "aws.config"])(
+  "exits while a reconnect is waiting for %s",
+  async (command) => {
+    const cache = new MockCache({
+      tls: true,
+      config: { predicates: [{ expr: "operation == 'GetItem'", vars: {} }] },
+      failure: "drop",
+    });
+    const handle = cache.handle.bind(cache);
+    let attempts = 0;
+    vi.spyOn(cache, "handle").mockImplementation((args) => {
+      if (args[0]?.toString().toLowerCase() === command && ++attempts > 1) {
+        return Buffer.alloc(0);
+      }
+      return handle(args);
+    });
+    await expectScriptToExit(
+      cache,
+      `
+        await connect();
+        await assert.rejects(getItem(), { name: "ElastiCacheIntegrationsConnectionLost" });
+        await assert.rejects(getItem(AbortSignal.timeout(1_000)), { name: "AbortError" });
+      `,
+      // Let the request abort while the reconnect attempt is still waiting for its reply.
+      { connectionTimeout: 10_000, processTimeout: 4_000 },
+    );
+    expect(attempts).toBe(2);
+  },
+  6_000,
+);
 
 it("stays alive through startup backoff until install rejects", async () => {
   const cache = new MockCache({ tls: true, helloResponse: Reply.error("WRONGPASS") });
