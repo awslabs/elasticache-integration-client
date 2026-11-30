@@ -99,6 +99,16 @@ internal sealed class ElastiCacheIntegrationsHttpClientFactory(
             handler.MaxConnectionsPerServer = maxConnections;
         }
 
+        // Leaving the handler default in place preserves system settings.
+        if (config.GetWebProxy() is { } configuredProxy)
+        {
+            handler.Proxy = configuredProxy;
+            if (config.ProxyCredentials is { } credentials)
+            {
+                configuredProxy.Credentials = credentials;
+            }
+        }
+
         // Mirror the SDK's ApplyCABundle behavior when upgrading AWSSDK.Core
         // to a version that supports AWS_CA_BUNDLE.
         return handler;

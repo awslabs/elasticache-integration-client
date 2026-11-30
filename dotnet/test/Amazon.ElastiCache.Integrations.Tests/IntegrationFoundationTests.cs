@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Amazon;
 using Amazon.DynamoDBv2;
@@ -45,6 +46,43 @@ public sealed class IntegrationFoundationTests
         Assert.Same(interceptor.LastRequest, origin.LastRequest);
         Assert.Equal(HttpMethod.Post, origin.LastRequest!.Method);
         Assert.Equal("DynamoDB_20120810.GetItem", Assert.Single(origin.LastRequest.Headers.GetValues("X-Amz-Target")));
+    }
+
+    [Fact]
+    public async Task OwnedOriginUsesConfiguredProxyWhenInterceptionDeclines()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var config = Config();
+        config.ServiceURL = $"http://127.0.0.1:{port}/";
+        config.ProxyHost = "127.0.0.1";
+        config.ProxyPort = port;
+        config.ProxyCredentials = new NetworkCredential();
+        config.Timeout = TimeSpan.FromSeconds(10);
+        var interceptor = new RecordingInterceptor(_ => null);
+        await using var client = ElastiCacheIntegrationsClient.CreateDynamoDBClient(
+            new AnonymousAWSCredentials(), config, interceptor);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        deadline.CancelAfter(config.Timeout.Value);
+        var request = GetAsync(client);
+        using var connection = await listener.AcceptTcpClientAsync(deadline.Token);
+        using var stream = connection.GetStream();
+        using var reader = new StreamReader(stream);
+        var requestLine = await reader.ReadLineAsync(deadline.Token);
+        using var originResponse = Response("forwarded");
+        var body = await originResponse.Content.ReadAsByteArrayAsync(deadline.Token);
+        var headers = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/x-amz-json-1.0\r\nContent-Length: {body.Length}\r\n\r\n");
+        await stream.WriteAsync(headers, deadline.Token);
+        await stream.WriteAsync(body, deadline.Token);
+
+        Assert.Equal("forwarded", (await request).Item["pk"].S);
+        // A direct request to the same listener would send POST / instead.
+        Assert.Equal($"POST {config.ServiceURL} HTTP/1.1", requestLine);
+        Assert.Same(config.ProxyCredentials, config.GetWebProxy().Credentials);
+        Assert.Equal(1, interceptor.Calls);
     }
 
     [Fact]
