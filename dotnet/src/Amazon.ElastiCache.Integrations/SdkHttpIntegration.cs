@@ -77,6 +77,8 @@ internal sealed class ElastiCacheIntegrationsHttpClientFactory(
 
     public override bool DisposeHttpClientsAfterUse(IClientConfig clientConfig) => false;
 
+    // A null key keeps the SDK cache per client. A global cache key could share
+    // an HttpClient across clients with different integration handles.
     public override string? GetConfigUniqueString(IClientConfig clientConfig) => null;
 
     private static SocketsHttpHandler CreateOrigin(IClientConfig config)
@@ -97,6 +99,8 @@ internal sealed class ElastiCacheIntegrationsHttpClientFactory(
             handler.MaxConnectionsPerServer = maxConnections;
         }
 
+        // Mirror the SDK's ApplyCABundle behavior when upgrading AWSSDK.Core
+        // to a version that supports AWS_CA_BUNDLE.
         return handler;
     }
 }

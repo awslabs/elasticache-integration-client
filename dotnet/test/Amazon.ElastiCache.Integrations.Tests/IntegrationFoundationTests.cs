@@ -28,7 +28,6 @@ public sealed class IntegrationFoundationTests
         Assert.Equal("intercepted", response.Item["pk"].S);
         Assert.Equal(1, interceptor.Calls);
         Assert.Equal(0, origin.Calls);
-        Assert.IsType<ElastiCacheIntegrationsHttpClientFactory>(config.HttpClientFactory);
     }
 
     [Fact]
@@ -65,20 +64,43 @@ public sealed class IntegrationFoundationTests
     }
 
     [Fact]
-    public void OneHandleCanAttachToMultipleDynamoDbConfigs()
+    public async Task OneHandleCanAttachToMultipleDynamoDbConfigs()
     {
         var first = Config();
         var second = Config();
+        var interceptor = new RecordingInterceptor(_ => Response("intercepted"));
+        using var origin = new RecordingOrigin("origin");
         using var handle = ElastiCacheIntegrationsClient.Install(
             first,
-            new RecordingInterceptor(_ => null),
-            new RecordingOrigin("origin"));
+            interceptor,
+            origin);
 
         handle.Attach(second);
+        using var firstClient = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), first);
+        using var secondClient = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), second);
 
-        Assert.IsType<ElastiCacheIntegrationsHttpClientFactory>(first.HttpClientFactory);
-        Assert.IsType<ElastiCacheIntegrationsHttpClientFactory>(second.HttpClientFactory);
+        Assert.Equal("intercepted", (await GetAsync(firstClient)).Item["pk"].S);
+        Assert.Equal("intercepted", (await GetAsync(secondClient)).Item["pk"].S);
+        Assert.Equal(2, interceptor.Calls);
+        Assert.Equal(0, origin.Calls);
         Assert.Throws<ElastiCacheIntegrationsConfigurationException>(() => handle.Attach(first));
+    }
+
+    [Fact]
+    public void ClientConstructorFailureRollsBackTheInstallation()
+    {
+        var config = new InvalidDynamoDbConfig();
+        var interceptor = new RecordingInterceptor(_ => null);
+        using var origin = new RecordingOrigin("origin");
+
+        var exception = Assert.Throws<AmazonClientException>(() =>
+            ElastiCacheIntegrationsClient.CreateDynamoDBClient(
+                new AnonymousAWSCredentials(), config, interceptor, origin));
+
+        Assert.Equal("invalid test config", exception.Message);
+        Assert.Null(config.HttpClientFactory);
+        Assert.Equal(1, interceptor.DisposeCalls);
+        Assert.False(origin.Disposed);
     }
 
     [Fact]
@@ -112,6 +134,25 @@ public sealed class IntegrationFoundationTests
 
         Assert.Equal("interceptor dispose failed", exception.Message);
         Assert.Equal(1, interceptor.DisposeCalls);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => GetAsync(client));
+    }
+
+    [Fact]
+    public async Task ThrowingInterceptorDisposeAsyncStillDisposesTheSdkClient()
+    {
+        var interceptor = new ThrowingDisposeInterceptor();
+        var client = ElastiCacheIntegrationsClient.CreateDynamoDBClient(
+            new AnonymousAWSCredentials(),
+            Config(),
+            interceptor,
+            new RecordingOrigin("origin"));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.DisposeAsync().AsTask());
+
+        Assert.Equal("interceptor async dispose failed", exception.Message);
+        Assert.Equal(1, interceptor.DisposeAsyncCalls);
+        Assert.Equal(0, interceptor.DisposeCalls);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => GetAsync(client));
     }
 
@@ -154,6 +195,34 @@ public sealed class IntegrationFoundationTests
         Assert.Equal(0, interceptor.Calls);
         Assert.Equal(1, origin.Calls);
         Assert.Throws<ObjectDisposedException>(() => handle.Attach(Config()));
+    }
+
+    [Fact]
+    public async Task SynchronousHandleDisposalDoesNotWaitForAnActiveInterception()
+    {
+        var interceptor = new BlockingInterceptor();
+        using var origin = new RecordingOrigin("origin");
+        var config = Config();
+        using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
+        using var client = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), config);
+        var request = GetAsync(client);
+        await interceptor.Started.Task.WaitAsync(Token);
+
+        try
+        {
+            await Task.Run(handle.Dispose, Token).WaitAsync(TimeSpan.FromSeconds(10), Token);
+            Assert.True(handle.IsDisposed);
+            Assert.Equal(1, interceptor.DisposeCalls);
+            Assert.False(request.IsCompleted);
+            Assert.Equal("origin", (await GetAsync(client).WaitAsync(TimeSpan.FromSeconds(10), Token)).Item["pk"].S);
+        }
+        finally
+        {
+            interceptor.Release.TrySetResult(Response("intercepted"));
+        }
+
+        Assert.Equal("intercepted", (await request).Item["pk"].S);
+        Assert.Equal(1, origin.Calls);
     }
 
     [Fact]
@@ -200,8 +269,7 @@ public sealed class IntegrationFoundationTests
         var interceptor = new RecordingInterceptor(_ => Response("intercepted"));
         var config = Config();
         using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
-        var factory = Assert.IsType<ElastiCacheIntegrationsHttpClientFactory>(config.HttpClientFactory);
-        using var http = factory.CreateHttpClient(config);
+        using var http = config.HttpClientFactory!.CreateHttpClient(config);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             "https://dynamodb.us-east-1.amazonaws.com/");
@@ -344,6 +412,8 @@ public sealed class IntegrationFoundationTests
     {
         public int DisposeCalls { get; private set; }
 
+        public int DisposeAsyncCalls { get; private set; }
+
         public ValueTask<HttpResponseMessage?> InterceptAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken) => ValueTask.FromResult<HttpResponseMessage?>(null);
@@ -354,7 +424,16 @@ public sealed class IntegrationFoundationTests
             throw new InvalidOperationException("interceptor dispose failed");
         }
 
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync()
+        {
+            DisposeAsyncCalls++;
+            return ValueTask.FromException(new InvalidOperationException("interceptor async dispose failed"));
+        }
+    }
+
+    private sealed class InvalidDynamoDbConfig : AmazonDynamoDBConfig
+    {
+        public override void Validate() => throw new AmazonClientException("invalid test config");
     }
 
     private sealed class RecordingOrigin(string responseValue) : HttpMessageHandler
