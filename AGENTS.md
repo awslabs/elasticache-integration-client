@@ -50,8 +50,8 @@ Run commands from the client directory they apply to:
   tracks, or an untracked file that `.gitignore` doesn't exclude, matches one of
   them. CI runs it on pull requests from this repository and on pushes to `main`
   with the `DENYLIST` secret. Fork pull requests skip it because they get no
-  secrets. The job is not in the `ci` aggregate, so a failed run does not block
-  merge.
+  secrets. Dependabot pull requests skip it because it will never expose internal
+  terms.
 - Repository: run `scripts/check-license-headers.sh` from any directory. It
   fails when a tracked Java, TypeScript, JavaScript, Gradle Kotlin, or Python
   file has no `SPDX-License-Identifier: Apache-2.0` header in its first 5
