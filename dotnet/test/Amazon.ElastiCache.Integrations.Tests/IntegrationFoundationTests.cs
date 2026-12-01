@@ -49,6 +49,72 @@ public sealed class IntegrationFoundationTests
         Assert.Equal("DynamoDB_20120810.GetItem", Assert.Single(origin.LastRequest.Headers.GetValues("X-Amz-Target")));
     }
 
+    [Theory]
+    [InlineData(RequestRetryMode.Adaptive)]
+    [InlineData(RequestRetryMode.Standard)]
+    public async Task SdkRetriesWhenTheCacheIsTemporarilyUnavailable(RequestRetryMode retryMode)
+    {
+        using var origin = new RecordingOrigin("origin");
+        var calls = 0;
+        var interceptor = new RecordingInterceptor(_ => ++calls == 1
+            ? throw new ElastiCacheIntegrationsCacheUnavailableException("The cache is reconnecting.")
+            : Response("intercepted"));
+        var config = Config();
+        config.RetryMode = retryMode;
+        config.MaxErrorRetry = 1;
+        await using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
+        using var client = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), config);
+
+        Assert.Equal("intercepted", (await GetAsync(client)).Item["pk"].S);
+        Assert.Equal(2, interceptor.Calls);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task SdkHonorsRetryLimitAndPropagatesTheNamedCacheException(int retryLimit, bool overridesRejected)
+    {
+        using var origin = new RecordingOrigin("origin");
+        var error = overridesRejected
+            ? new ElastiCacheIntegrationsCacheUnavailableException(
+                "Reconnect stopped.", new ElastiCacheIntegrationsOverridesRejectedException(
+                    "Overrides rejected.", new ElastiCacheIntegrationsRejectedException("CONFIG_INVALID", "invalid overrides")))
+            : new ElastiCacheIntegrationsCacheUnavailableException("The cache is reconnecting.");
+        var interceptor = new RecordingInterceptor(_ => throw error);
+        var config = Config();
+        config.RetryMode = RequestRetryMode.Standard;
+        config.MaxErrorRetry = retryLimit;
+        await using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
+        using var client = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), config);
+
+        Assert.Same(error, await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => GetAsync(client)));
+        Assert.Equal(retryLimit + 1, interceptor.Calls);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SdkPropagatesCacheFailuresThatShouldNotBeRetried(bool rejected)
+    {
+        using var origin = new RecordingOrigin("origin");
+        ElastiCacheIntegrationsException error = rejected
+            ? new ElastiCacheIntegrationsRejectedException("UNSUPPORTED", "operation")
+            : new ElastiCacheIntegrationsConnectionLostException("The connection closed in flight.");
+        var interceptor = new RecordingInterceptor(_ => throw error);
+        var config = Config();
+        config.RetryMode = RequestRetryMode.Standard;
+        config.MaxErrorRetry = 1;
+        await using var handle = ElastiCacheIntegrationsClient.Install(config, interceptor, origin);
+        using var client = new AmazonDynamoDBClient(new AnonymousAWSCredentials(), config);
+
+        Assert.Same(error, await Record.ExceptionAsync(() => GetAsync(client)));
+        Assert.Equal(1, interceptor.Calls);
+        Assert.Equal(0, origin.Calls);
+    }
+
     [Fact]
     public async Task OwnedOriginUsesConfiguredProxyWhenInterceptionDeclines()
     {
@@ -406,6 +472,7 @@ public sealed class IntegrationFoundationTests
 
     private sealed class ConcurrentInterceptor : IElastiCacheIntegrationsRequestInterceptor
     {
+        private readonly TaskCompletionSource _overlap = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _active;
         private int _calls;
         private int _maximum;
@@ -421,9 +488,20 @@ public sealed class IntegrationFoundationTests
             Interlocked.Increment(ref _calls);
             var active = Interlocked.Increment(ref _active);
             SetMaximum(active);
-            await Task.Yield();
-            Interlocked.Decrement(ref _active);
-            return Response("intercepted");
+            if (active > 1)
+            {
+                _overlap.TrySetResult();
+            }
+
+            try
+            {
+                await _overlap.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+                return Response("intercepted");
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
         }
 
         public void Dispose()
