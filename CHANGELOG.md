@@ -1,1 +1,19 @@
 # Changelog
+
+## Unreleased
+
+### Features
+
+* .NET: Add the `net8.0` project scaffold and the AWS SDK for .NET DynamoDB interception point. It does not cache yet: there is no cache protocol, transport, authentication or routing, and no published package ([#295](https://github.com/awslabs/elasticache-integration-client/pull/295))
+
+### Fixes
+
+* Java: A request that sets its own credentials provider or credentials identity provider in `overrideConfiguration` now goes straight to DynamoDB, even when `fallbackDurationSeconds` is `0`. Before, the cache served it with the `DynamoDbClient`'s credentials, so a request whose credentials IAM denies could still read and change items ([#294](https://github.com/awslabs/elasticache-integration-client/pull/294))
+* Java: When a request times out and the client drops the connection, the requests queued behind it now fail with `ElastiCacheIntegrationsConnectionLost` instead of the timed-out request's timeout error. The SDK can now retry those queued writes according to its configured retry policy, as in Python and Node.js ([#291](https://github.com/awslabs/elasticache-integration-client/pull/291))
+* Node.js: An idle cache client no longer keeps the process running. The idle cache connection and the waits between reconnect attempts no longer hold the event loop open, so a script exits when its work finishes. In-flight requests still keep it running. Call `destroy()` to disconnect immediately ([#314](https://github.com/awslabs/elasticache-integration-client/pull/314))
+
+## 1.0.0 (2026-11-17)
+
+First public release of the ElastiCache integration clients for Java, Python and Node.js. The clients route DynamoDB requests to an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled.
+
+See the [release notes](https://github.com/awslabs/elasticache-integration-client/releases/tag/v1.0.0) and the [README](README.md) for more information.
