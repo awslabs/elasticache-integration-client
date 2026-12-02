@@ -46,7 +46,7 @@ public sealed partial class ElastiCacheIntegrationsClientOptions
     /// which also covers authentication and config negotiation. A request waiting during
     /// reconnect has a separate wait budget.
     /// </remarks>
-    public int ConnectionTimeoutMs { get; init; } = 1000;
+    public int ConnectTimeoutMs { get; init; } = 1000;
 
     /// <summary>Time in milliseconds to send a request and receive its reply, including write lock contention.</summary>
     public int CacheRequestTimeoutMs { get; init; } = 5000;
