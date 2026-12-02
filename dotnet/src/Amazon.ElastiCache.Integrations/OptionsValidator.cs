@@ -27,7 +27,7 @@ internal static partial class OptionsValidator
 
         ValidateOverrides(options.CachePolicyOverrides ?? throw Invalid(nameof(options.CachePolicyOverrides), "cannot be null"));
 
-        AtLeastOne(options.ConnectionTimeoutMs, nameof(options.ConnectionTimeoutMs));
+        AtLeastOne(options.ConnectTimeoutMs, nameof(options.ConnectTimeoutMs));
         AtLeastOne(options.CacheRequestTimeoutMs, nameof(options.CacheRequestTimeoutMs));
         if (options.ReauthIntervalSeconds is < 1 or >= 12 * 60 * 60)
         {

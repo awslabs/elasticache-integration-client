@@ -64,7 +64,7 @@ internal sealed class ReplyReader(Stream stream, int maxResponseSize)
         }
     }
 
-    private ElastiCacheIntegrationsProtocolException TooLarge() => new($"Reply is larger than MaxResponseSize ({maxResponseSize} bytes).");
+    private ElastiCacheIntegrationsProtocolException TooLarge() => new($"reply exceeded the maximum response size of {maxResponseSize} bytes");
 
     /// <summary>
     /// Leaves free bytes after the buffered ones: compacts first, then grows, up to

@@ -11,13 +11,13 @@ namespace Amazon.ElastiCache.Integrations;
 /// <summary>Opens the byte stream to the cache: TCP and TLS.</summary>
 internal static class Transport
 {
-    /// <summary>TCP connect and the TLS handshake, together bounded by <see cref="ElastiCacheIntegrationsClientOptions.ConnectionTimeoutMs"/>.</summary>
+    /// <summary>TCP connect and the TLS handshake, together bounded by <see cref="ElastiCacheIntegrationsClientOptions.ConnectTimeoutMs"/>.</summary>
     /// <exception cref="ElastiCacheIntegrationsConnectionException">Connect or handshake failed or timed out.</exception>
     public static async Task<Stream> ConnectAsync(
         ElastiCacheIntegrationsClientOptions options, CancellationToken cancellationToken)
     {
         var (host, port) = OptionsValidator.ParseEndpoint(options.Endpoint);
-        using var timeout = new CancellationTokenSource(options.ConnectionTimeoutMs);
+        using var timeout = new CancellationTokenSource(options.ConnectTimeoutMs);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         Stream? stream = null;

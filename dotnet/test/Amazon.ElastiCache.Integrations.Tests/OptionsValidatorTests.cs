@@ -52,7 +52,7 @@ public class OptionsValidatorTests
     [InlineData("Region", "\"us.east.1\"", "Region")]
     [InlineData("UserId", "\" \"", "UserId")]
     [InlineData("TlsServerName", "\" \"", "TlsServerName")]
-    [InlineData("ConnectionTimeoutMs", "0", "ConnectionTimeoutMs")]
+    [InlineData("ConnectTimeoutMs", "0", "ConnectTimeoutMs")]
     [InlineData("CacheRequestTimeoutMs", "0", "CacheRequestTimeoutMs")]
     [InlineData("ReauthIntervalSeconds", "0", "ReauthIntervalSeconds")]
     [InlineData("ReauthIntervalSeconds", "43200", "ReauthIntervalSeconds")]
