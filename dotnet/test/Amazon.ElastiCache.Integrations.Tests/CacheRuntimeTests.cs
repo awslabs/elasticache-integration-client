@@ -194,7 +194,8 @@ public class CacheRuntimeTests
         Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
         await server.SendAsync(MockCache.Served(new string('x', 128)));
         var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionLostException>(() => oversized);
-        Assert.Contains("MaxResponseSize", Assert.IsType<ElastiCacheIntegrationsProtocolException>(error.InnerException).Message);
+        Assert.Equal("reply exceeded the maximum response size of 128 bytes",
+            Assert.IsType<ElastiCacheIntegrationsProtocolException>(error.InnerException).Message);
     }
 
     [Fact(Timeout = 15000)]
@@ -466,7 +467,7 @@ public class CacheRuntimeTests
             MaxResponseSize = maxResponseSize,
             CacheRequestTimeoutMs = requestTimeoutMs,
             ConfigTimeoutMs = 3000,
-            ConnectionTimeoutMs = 3000,
+            ConnectTimeoutMs = 3000,
             ReconnectWaitMs = reconnectWaitMs,
             CachePolicyTimeoutSeconds = cachePolicyTimeoutSeconds,
             ReauthIntervalSeconds = reauthSeconds,

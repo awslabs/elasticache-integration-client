@@ -14,7 +14,7 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 
 | Setting | Default |
 | --- | ---: |
-| `ConnectionTimeoutMs` | 1,000 ms |
+| `ConnectTimeoutMs` | 1,000 ms |
 | `ConfigTimeoutMs` | 2,000 ms |
 | `CacheRequestTimeoutMs` | 5,000 ms |
 | `ReconnectWaitMs` | 100 ms |
@@ -23,7 +23,7 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 | `Reconnect.ConnectAttempts` | 3 startup attempts |
 | `Reconnect.AttemptTimeoutMs` | 5,000 ms |
 
-`ConnectionTimeoutMs` bounds TCP connect and the TLS handshake together. `Reconnect.AttemptTimeoutMs` bounds each full attempt, including TCP, TLS, authentication, and config negotiation. `ConfigTimeoutMs` also applies to each individual AUTH, HELLO, and config exchange. `Reconnect.ConnectAttempts` limits startup attempts, with backoff between them. After startup, reconnect runs in the background with capped exponential backoff. A request waiting for a usable connection has its own `ReconnectWaitMs` budget. `CacheRequestTimeoutMs` starts when the request is handed to the connection.
+`ConnectTimeoutMs` bounds TCP connect and the TLS handshake together. `Reconnect.AttemptTimeoutMs` bounds each full attempt, including TCP, TLS, authentication, and config negotiation. `ConfigTimeoutMs` also applies to each individual AUTH, HELLO, and config exchange. `Reconnect.ConnectAttempts` limits startup attempts, with backoff between them. After startup, reconnect runs in the background with capped exponential backoff. A request waiting for a usable connection has its own `ReconnectWaitMs` budget. `CacheRequestTimeoutMs` starts when the request is handed to the connection.
 
 The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Requests above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
 
