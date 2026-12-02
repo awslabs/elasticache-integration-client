@@ -66,7 +66,7 @@ public class ReplyReaderTests
         var reader = new ReplyReader(new ChunkStream([wire]), wire.Length - 1);
 
         var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsProtocolException>(() => reader.ReadAsync(Token).AsTask());
-        Assert.Contains("MaxResponseSize", error.Message);
+        Assert.Equal($"reply exceeded the maximum response size of {wire.Length - 1} bytes", error.Message);
     }
 
     [Fact]

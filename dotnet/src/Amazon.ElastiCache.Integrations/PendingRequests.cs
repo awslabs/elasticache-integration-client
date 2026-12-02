@@ -106,7 +106,7 @@ internal sealed class PendingRequests(int maxPending)
 
             if (_deferred.ContainsKey(requestId))
             {
-                throw new ElastiCacheIntegrationsProtocolException("Duplicate deferred request id.");
+                throw new ElastiCacheIntegrationsProtocolException($"Duplicate deferred request id '{requestId}'.");
             }
 
             _fifo.Dequeue();

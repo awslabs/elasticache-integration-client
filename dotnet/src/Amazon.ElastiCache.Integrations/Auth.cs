@@ -47,9 +47,9 @@ internal sealed class IamAuthTokenProvider
 
             resolved = await _read.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new ElastiCacheIntegrationsConnectionException(FailedMessage);
+            throw new ElastiCacheIntegrationsConnectionException(FailedMessage, e);
         }
 
         if (resolved is null)

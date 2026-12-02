@@ -101,6 +101,40 @@ public class SigV4PresignerTests
         Assert.StartsWith("cache/?Action=connect", (await next).Token);
     }
 
+    [Fact]
+    public async Task FaultedCredentialReadPreservesItsCause()
+    {
+        var cause = new AmazonClientException("SSO session expired.");
+        var credentials = new StubCredentials(Task.FromException<ImmutableCredentials>(cause));
+        var provider = new IamAuthTokenProvider("cache", "user", "us-east-1", credentials);
+
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(
+            () => provider.GetAuthAsync(TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal(IamAuthTokenProvider.FailedMessage, error.Message);
+        Assert.Same(cause, error.InnerException);
+    }
+
+    [Fact]
+    public async Task MissingCredentialsAreReportedSeparately()
+    {
+        var credentials = new StubCredentials(Task.FromResult<ImmutableCredentials>(null!));
+        var provider = new IamAuthTokenProvider("cache", "user", "us-east-1", credentials);
+
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(
+            () => provider.GetAuthAsync(TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal(IamAuthTokenProvider.NoCredentialsMessage, error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    private sealed class StubCredentials(Task<ImmutableCredentials> read) : AWSCredentials
+    {
+        public override ImmutableCredentials GetCredentials() => throw new NotSupportedException();
+
+        public override Task<ImmutableCredentials> GetCredentialsAsync() => read;
+    }
+
     private sealed class PendingCredentials : AWSCredentials
     {
         private readonly TaskCompletionSource<ImmutableCredentials> _pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
