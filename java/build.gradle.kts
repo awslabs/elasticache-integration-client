@@ -9,7 +9,7 @@ import org.gradle.api.tasks.bundling.AbstractArchiveTask
 plugins {
     `java-library`
     jacoco
-    id("com.diffplug.spotless") version "8.11.0"
+    id("com.diffplug.spotless") version "8.12.0"
     id("net.ltgt.errorprone") version "5.2.0"
 }
 
@@ -77,13 +77,13 @@ dependencies {
     implementation("software.amazon.awssdk:apache-client")
     implementation("software.amazon.awssdk:netty-nio-client")
 
-    errorprone("com.google.errorprone:error_prone_core:2.52.0")
+    errorprone("com.google.errorprone:error_prone_core:2.53.0")
 
     // Optional: for testing with real SDK clients
     testImplementation("software.amazon.awssdk:dynamodb")
 
     testImplementation("org.bouncycastle:bcpkix-jdk18on:1.87") // MockTlsServer certificates
-    testImplementation("org.junit.jupiter:junit-jupiter:5.14.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.14.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

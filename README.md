@@ -16,6 +16,7 @@ includes a set of test examples.
 | Java | [`software.amazon.elasticache:aws-elasticache-integration-client`](https://central.sonatype.com/artifact/software.amazon.elasticache/aws-elasticache-integration-client) | JDK 8, AWS SDK for Java v2 2.21.0 | [java/README.md](java/README.md) |
 | Python | [`aws-elasticache-integration-client`](https://pypi.org/project/aws-elasticache-integration-client/) | Python 3.10, boto3 1.43 | [python/README.md](python/README.md) |
 | Node.js | [`@aws-sdk/aws-elasticache-integration-client`](https://www.npmjs.com/package/@aws-sdk/aws-elasticache-integration-client) | Node.js 22, AWS SDK for JavaScript v3 | [node/README.md](node/README.md) |
+| .NET | SDK integration foundation (preview) | .NET 8, AWS SDK for .NET v4 | [dotnet/README.md](dotnet/README.md) |
 
 ## Getting started
 
@@ -72,7 +73,7 @@ await install({
 await dynamodb.send(new GetItemCommand({ TableName: "Users", Key: { id: { S: "42" } } })); // unchanged
 ```
 
-Each client's README covers configuration, what happens when the cache is unreachable, errors and authentication.
+The Java, Python, and Node.js READMEs cover configuration, what happens when the cache is unreachable, errors and authentication.
 
 ## Getting help
 
