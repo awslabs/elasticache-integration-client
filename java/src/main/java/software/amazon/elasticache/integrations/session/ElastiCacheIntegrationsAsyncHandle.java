@@ -5,6 +5,8 @@ package software.amazon.elasticache.integrations.session;
 
 import java.io.Closeable;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -35,14 +37,14 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
     static final int DEFAULT_MAX_BUFFERED_REQUEST_BYTES = 16 * 1024 * 1024;
     static final int DEFAULT_MAX_CONCURRENT_BODY_COLLECTORS = 8;
 
-    private final ElastiCacheIntegrationsSession session;
+    private final ElastiCacheIntegrationsSessionPool pool;
     private final ElastiCacheIntegrationsAsyncInterceptor interceptor;
     private final ElastiCacheIntegrationsAsyncHttpClient httpClient;
     private final ManagedIamAuthProvider ownedAuthProvider;
     private State state = State.CREATED;
 
     private ElastiCacheIntegrationsAsyncHandle(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             SdkAsyncHttpClient originClient,
             boolean ownsOriginClient,
             Executor executor,
@@ -50,10 +52,10 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
             int maxBufferedRequestBytes,
             int maxConcurrentBodyCollectors,
             ManagedIamAuthProvider ownedAuthProvider) {
-        this.session = session;
+        this.pool = pool;
         this.interceptor =
                 new ElastiCacheIntegrationsAsyncInterceptor(
-                        session,
+                        pool,
                         originClient,
                         ownsOriginClient,
                         executor,
@@ -85,12 +87,12 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
     }
 
     /**
-     * Get the underlying Cache session.
+     * Get the first session in the pool, the only one when the pool size is 1.
      *
-     * @return the session
+     * @return the first session
      */
     public ElastiCacheIntegrationsSession getSession() {
-        return session;
+        return pool.sessions().get(0);
     }
 
     /** Open the Cache session. */
@@ -101,7 +103,7 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
         if (state == State.CLOSED) {
             throw new ElastiCacheIntegrationsError("Handle already closed");
         }
-        session.open();
+        pool.open();
         state = State.OPEN;
     }
 
@@ -129,7 +131,7 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
      * @return true while the handle is open and its session is open
      */
     public synchronized boolean isOpen() {
-        return state == State.OPEN && session.isOpen();
+        return state == State.OPEN && pool.isOpen();
     }
 
     /**
@@ -152,6 +154,7 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
         private Map<String, Object> overrides;
         private int requestTimeoutMs = ElastiCacheIntegrationsConnector.DEFAULT_REQUEST_TIMEOUT_MS;
         private ReconnectPolicy reconnectPolicy = ReconnectPolicy.defaults();
+        private int connectionPoolSize = 1;
         private long stalenessDurationSeconds =
                 ElastiCacheIntegrationsSession.DEFAULT_STALENESS_DURATION_SECONDS;
         private SdkAsyncHttpClient originHttpClient;
@@ -307,6 +310,17 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
         }
 
         /**
+         * Set how many sessions, each with its own connection, requests are spread across (default: 1).
+         *
+         * @param connectionPoolSize the number of sessions, at least 1
+         * @return this builder
+         */
+        public Builder connectionPoolSize(int connectionPoolSize) {
+            this.connectionPoolSize = connectionPoolSize;
+            return this;
+        }
+
+        /**
          * Set a caller-managed asynchronous HTTP client for origin fallback.
          *
          * @param originHttpClient the asynchronous HTTP client for origin requests
@@ -369,15 +383,19 @@ final class ElastiCacheIntegrationsAsyncHandle implements Closeable {
             SdkAsyncHttpClient resolvedOriginClient = null;
             ExecutorService ownedExecutor = null;
             try {
-                ElastiCacheIntegrationsSession session =
-                        createSession(resolveSslContext(), resolvedAuthProvider);
+                SSLContext resolvedSslContext = resolveSslContext();
+                List<ElastiCacheIntegrationsSession> sessions = new ArrayList<>(connectionPoolSize);
+                for (int i = 0; i < connectionPoolSize; i++) {
+                    sessions.add(createSession(resolvedSslContext, resolvedAuthProvider));
+                }
+                ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
                 resolvedOriginClient =
                         ownsOriginClient ? NettyNioAsyncHttpClient.create() : originHttpClient;
                 ownedExecutor = executor == null ? createDefaultExecutor() : null;
                 Executor resolvedExecutor = executor == null ? ownedExecutor : executor;
 
                 return new ElastiCacheIntegrationsAsyncHandle(
-                        session,
+                        pool,
                         resolvedOriginClient,
                         ownsOriginClient,
                         resolvedExecutor,

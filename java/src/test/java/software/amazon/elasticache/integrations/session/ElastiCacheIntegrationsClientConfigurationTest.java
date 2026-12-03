@@ -33,6 +33,22 @@ class ElastiCacheIntegrationsClientConfigurationTest {
         assertNull(defaults.getCachePolicyOverrides());
         assertEquals(3_600, defaults.getCachePolicyTimeoutSeconds());
         assertNull(defaults.getIamTokenRefreshDelaySeconds());
+        assertEquals(32, defaults.getConnectionPoolSize());
+    }
+
+    @Test
+    void connectionPoolSizeMustBePositive() {
+        for (int bad : new int[] {0, -1, Integer.MIN_VALUE}) {
+            assertConfigError(
+                    "connectionPoolSize must be a positive number of connections",
+                    ElastiCacheIntegrationsClientConfiguration.builder().connectionPoolSize(bad));
+        }
+        assertEquals(
+                1,
+                ElastiCacheIntegrationsClientConfiguration.builder()
+                        .connectionPoolSize(1)
+                        .build()
+                        .getConnectionPoolSize());
     }
 
     @Test

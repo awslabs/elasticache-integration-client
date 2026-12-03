@@ -4,6 +4,7 @@
 
 ### Features
 
+* Java: The client now opens 32 connections to the cache and spreads requests across the connected ones, so throughput grows with the number of application threads instead of stopping at what one connection can send. Set the number with `connectionPoolSize` on `ElastiCacheIntegrationsClientConfiguration`. `connectionPoolSize(1)` keeps the earlier single connection. Each connection signs in, refreshes its cache policy and reconnects on its own
 * .NET: Add the `net8.0` project scaffold and the AWS SDK for .NET DynamoDB interception point. It does not cache yet: there is no cache protocol, transport, authentication or routing, and no published package ([#295](https://github.com/awslabs/elasticache-integration-client/pull/295))
 
 ### Fixes
