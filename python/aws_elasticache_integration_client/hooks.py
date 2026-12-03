@@ -48,7 +48,7 @@ from aws_elasticache_integration_client.models import (
     ElastiCacheIntegrationsResponse,
     RequestMetadata,
 )
-from aws_elasticache_integration_client.session import ElastiCacheIntegrationsSession
+from aws_elasticache_integration_client.session_pool import ElastiCacheIntegrationsSessionPool
 
 from botocore.awsrequest import AWSPreparedRequest, AWSResponse
 from botocore.client import BaseClient
@@ -159,9 +159,9 @@ def installed_handle(sdk_client: BaseClient) -> "ElastiCacheIntegrationsHandle |
 class ElastiCacheIntegrationsHandle:
     """Attaches ElastiCacheIntegrations to a boto3 client for the lifetime of the client."""
 
-    def __init__(self, sdk_client: BaseClient, session: ElastiCacheIntegrationsSession) -> None:
+    def __init__(self, sdk_client: BaseClient, pool: ElastiCacheIntegrationsSessionPool) -> None:
         self._sdk_client = sdk_client
-        self._session = session
+        self._pool = pool
         self._sdk_close = sdk_client.close  # kept so _close can chain to the original
         sdk_client.meta.events.register(_BEFORE_SEND, self._handle, unique_id=_UNIQUE_ID)
         sdk_client.close = (
@@ -183,7 +183,7 @@ class ElastiCacheIntegrationsHandle:
                 delattr(self._sdk_client, _HANDLE_ATTRIBUTE)
             except AttributeError:
                 pass
-            self._session.close()
+            self._pool.close()
         finally:
             # Put boto3's own close back, so a later install does not save this one as "the
             # original" and stack another layer onto every subsequent close.
@@ -219,8 +219,10 @@ class ElastiCacheIntegrationsHandle:
             logger.debug("Streaming request body; passing through to the service")
             return None
 
+        # Every decision below reads this session, the one that served the request.
+        session = self._pool.next()
         try:
-            response = self._session.request(http_request)
+            response = session.request(http_request)
             if response is None:
                 logger.debug(
                     "ElastiCacheIntegrations declined %s; passing through to the service",
@@ -230,14 +232,14 @@ class ElastiCacheIntegrationsHandle:
             return _cache_to_aws_response(request.url, response)
         except ElastiCacheIntegrationsError as exc:
             if isinstance(exc, ElastiCacheIntegrationsRequestNotSent):
-                if self._session.is_open:
+                if session.is_open:
                     return None
                 raise
             # A request failed by close() is not retried: the client is shutting down.
-            if not self._session.is_open:
+            if not session.is_open:
                 raise
             if isinstance(exc, ElastiCacheIntegrationsRejectedError):
-                if exc.code in _RETRYABLE_CODES and self._session.is_connection_healthy:
+                if exc.code in _RETRYABLE_CODES and session.is_connection_healthy:
                     raise ElastiCacheIntegrationsOriginError(endpoint_url=request.url) from exc
                 raise
             # Let the SDK retry. The retry goes through the cache again, waits briefly for a
