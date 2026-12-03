@@ -48,12 +48,16 @@ public final class ElastiCacheIntegrationsClientConfiguration {
      */
     static final long MAX_IAM_TOKEN_REFRESH_DELAY_SECONDS = 880;
 
+    /** Default for {@link Builder#connectionPoolSize(int)}: 32 connections. */
+    public static final int DEFAULT_CONNECTION_POOL_SIZE = 32;
+
     private final long cacheRequestTimeoutMs;
     private final long connectionTimeoutMs;
     private final long fallbackDurationSeconds;
     private final Map<String, Object> cachePolicyOverrides;
     private final long cachePolicyTimeoutSeconds;
     private final Long iamTokenRefreshDelaySeconds;
+    private final int connectionPoolSize;
 
     private ElastiCacheIntegrationsClientConfiguration(Builder builder) {
         this.cacheRequestTimeoutMs = builder.cacheRequestTimeoutMs;
@@ -62,6 +66,7 @@ public final class ElastiCacheIntegrationsClientConfiguration {
         this.cachePolicyOverrides = builder.cachePolicyOverrides;
         this.cachePolicyTimeoutSeconds = builder.cachePolicyTimeoutSeconds;
         this.iamTokenRefreshDelaySeconds = builder.iamTokenRefreshDelaySeconds;
+        this.connectionPoolSize = builder.connectionPoolSize;
     }
 
     /**
@@ -139,6 +144,15 @@ public final class ElastiCacheIntegrationsClientConfiguration {
         return iamTokenRefreshDelaySeconds;
     }
 
+    /**
+     * Return how many connections to the cache the client opens.
+     *
+     * @return the number of connections
+     */
+    public int getConnectionPoolSize() {
+        return connectionPoolSize;
+    }
+
     /** Builder for {@link ElastiCacheIntegrationsClientConfiguration}. */
     public static final class Builder {
         private long cacheRequestTimeoutMs = DEFAULT_CACHE_REQUEST_TIMEOUT_MS;
@@ -146,6 +160,7 @@ public final class ElastiCacheIntegrationsClientConfiguration {
         private long fallbackDurationSeconds = INDEFINITE_FALLBACK;
         private Map<String, Object> cachePolicyOverrides;
         private long cachePolicyTimeoutSeconds = DEFAULT_CACHE_POLICY_TIMEOUT_SECONDS;
+        private int connectionPoolSize = DEFAULT_CONNECTION_POOL_SIZE;
         private Long iamTokenRefreshDelaySeconds;
 
         private Builder() {}
@@ -248,6 +263,19 @@ public final class ElastiCacheIntegrationsClientConfiguration {
         }
 
         /**
+         * Set how many connections to the cache the client opens (default: 32). Requests are spread
+         * across the connections that are healthy, and each connection reconnects on its own. Each
+         * connection allows 100 requests in flight. Must be positive.
+         *
+         * @param connectionPoolSize the number of connections
+         * @return this builder
+         */
+        public Builder connectionPoolSize(int connectionPoolSize) {
+            this.connectionPoolSize = connectionPoolSize;
+            return this;
+        }
+
+        /**
          * Build the configuration.
          *
          * @return the configuration
@@ -268,6 +296,10 @@ public final class ElastiCacheIntegrationsClientConfiguration {
                     || cachePolicyTimeoutSeconds > TimeUnit.NANOSECONDS.toSeconds(Long.MAX_VALUE)) {
                 throw new ElastiCacheIntegrationsConfigError(
                         "cachePolicyTimeoutSeconds must be a positive whole number of seconds");
+            }
+            if (connectionPoolSize <= 0) {
+                throw new ElastiCacheIntegrationsConfigError(
+                        "connectionPoolSize must be a positive number of connections");
             }
             if (iamTokenRefreshDelaySeconds != null
                     && (iamTokenRefreshDelaySeconds <= 0
