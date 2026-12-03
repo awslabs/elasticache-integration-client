@@ -36,6 +36,7 @@ import pytest
 from botocore.hooks import first_non_none_response
 
 import aws_elasticache_integration_client
+from aws_elasticache_integration_client import ElastiCacheIntegrationsClientConfiguration
 from tests.mock import MockCache
 
 ITEM = {"id": {"S": "42"}, "name": {"S": "widget"}}
@@ -102,14 +103,37 @@ def test_connection_reuse(cache, session):
     """Two calls on one client reuse one connection: one config handshake, two requests."""
     ddb = session.client("dynamodb")
     aws_elasticache_integration_client.install(
-        client=ddb, endpoint=cache.endpoint, cache_name="test-cache"
+        client=ddb,
+        endpoint=cache.endpoint,
+        cache_name="test-cache",
+        client_configuration=ElastiCacheIntegrationsClientConfiguration(connection_pool_size=1),
     )
 
     ddb.get_item(TableName="my-table", Key={"id": {"S": "42"}})
     ddb.get_item(TableName="my-table", Key={"id": {"S": "42"}})
 
+    assert cache.connection_count == 1
     assert cache.cache_command_log.count("aws.config") == 1
     assert cache.cache_command_log.count("aws.request") == 2
+    ddb.close()
+
+
+def test_install_opens_one_connection_per_pool_slot_and_serves_requests_on_them(cache, session):
+    """A pool of 3 opens 3 connections, each with its own handshake, and requests still succeed."""
+    ddb = session.client("dynamodb")
+    aws_elasticache_integration_client.install(
+        client=ddb,
+        endpoint=cache.endpoint,
+        cache_name="test-cache",
+        client_configuration=ElastiCacheIntegrationsClientConfiguration(connection_pool_size=3),
+    )
+
+    assert cache.connection_count == 3
+    assert cache.cache_command_log.count("hello") == 3
+    for _ in range(6):
+        result = ddb.get_item(TableName="my-table", Key={"id": {"S": "42"}})
+        assert result["Item"] == ITEM
+    assert cache.cache_command_log.count("aws.request") == 6
     ddb.close()
 
 

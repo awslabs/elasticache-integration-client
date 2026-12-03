@@ -5,6 +5,7 @@
 ### Features
 
 * Java: The client now opens 32 connections to the cache by default instead of 1, so throughput grows with the number of application threads. Set `connectionPoolSize(1)` to keep a single connection. See [Connections](java/README.md#connections) ([#330](https://github.com/awslabs/elasticache-integration-client/pull/330))
+* Python: The client now opens 32 connections to the cache and spreads requests across the connected ones, so a small request can use another connection while a large reply is read on one. A pool does not raise throughput in Python, because one core runs the client. Set the number with `connection_pool_size` on `ElastiCacheIntegrationsClientConfiguration`. `connection_pool_size=1` keeps the earlier single connection. Each connection signs in, refreshes its cache policy and reconnects on its own
 * .NET: Add the `net8.0` project scaffold and the AWS SDK for .NET DynamoDB interception point. It does not cache yet: there is no cache protocol, transport, authentication or routing, and no published package ([#295](https://github.com/awslabs/elasticache-integration-client/pull/295))
 
 ### Fixes

@@ -25,12 +25,17 @@ from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsRequestNotSent,
     ElastiCacheIntegrationsTimeoutError,
 )
+from aws_elasticache_integration_client.session_pool import ElastiCacheIntegrationsSessionPool
 from tests.mock import MockClient, mock_session
 
 from botocore.exceptions import (
     ConnectionClosedError,
     ReadTimeoutError,
 )
+
+
+def _pool_of(*sessions):
+    return ElastiCacheIntegrationsSessionPool(list(sessions))
 
 
 def _emit(client, body=b"{}"):
@@ -45,7 +50,7 @@ def test_construction_routes_requests():
     and returns an AWSResponse that short-circuits the SDK call."""
     sdk = MockClient()
     session = mock_session()
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     response = _emit(sdk)
     assert response is not None
     assert response.status_code == 200
@@ -57,7 +62,7 @@ def test_close_tears_down_the_cache_session():
     chains to the original close. After close, an emit no longer reaches ElastiCacheIntegrations."""
     sdk = MockClient()
     session = mock_session()
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     sdk.close()
     assert sdk.closed is True  # original close ran
     session.close.assert_called_once()
@@ -71,7 +76,7 @@ def test_close_closes_the_client_even_if_the_session_close_raises():
     boto3_close = sdk.close
     session = mock_session()
     session.close.side_effect = RuntimeError("connector close failed")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
 
     with pytest.raises(RuntimeError, match="connector close failed"):
         sdk.close()
@@ -107,7 +112,7 @@ def test_undecodable_header_value_passes_through():
     proceeds to the service instead of crashing."""
     sdk = MockClient()
     session = mock_session()
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(
         method="POST", url="https://host/", headers={"x-odd": b"\xff\xfe"}, body=b"{}"
     )
@@ -167,7 +172,7 @@ def test_uncarriable_bodies_are_declined(body):
 def test_streaming_body_passes_through():
     sdk = MockClient()
     session = mock_session()
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     assert _emit(sdk, body=io.BytesIO(b"payload")) is None
     session.request.assert_not_called()
 
@@ -203,7 +208,7 @@ def test_dropped_connection_failure_is_sdk_retryable():
     session = mock_session()
     session.is_connection_healthy = False
     session.request.side_effect = ElastiCacheIntegrationsConnectionLost("socket died")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ConnectionClosedError):
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -214,7 +219,7 @@ def test_dropped_connection_timeout_is_sdk_retryable():
     session = mock_session()
     session.is_connection_healthy = False
     session.request.side_effect = ElastiCacheIntegrationsTimeoutError("timed out")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ReadTimeoutError):
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -232,7 +237,7 @@ def test_write_transport_failure_is_sdk_retryable(cache_error, sdk_error):
     sdk = MockClient()
     session = mock_session()
     session.request.side_effect = cache_error
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(sdk_error) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.UpdateItem", request=request)
@@ -245,7 +250,7 @@ def test_connection_lost_is_retryable_for_any_operation():
     session.is_connection_healthy = False
     cache_error = ElastiCacheIntegrationsConnectionLost("socket died")
     session.request.side_effect = cache_error
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ConnectionClosedError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.UpdateItem", request=request)
@@ -259,7 +264,7 @@ def test_connection_lost_after_close_is_not_retryable():
     session.is_connection_healthy = False
     cache_error = ElastiCacheIntegrationsConnectionLost("connection closed")
     session.request.side_effect = cache_error
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsConnectionLost) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.UpdateItem", request=request)
@@ -270,7 +275,7 @@ def test_write_request_not_sent_passes_through_to_origin():
     sdk = MockClient()
     session = mock_session()
     session.request.side_effect = ElastiCacheIntegrationsRequestNotSent("admission timed out")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
 
     responses = sdk.meta.events.emit("before-send.dynamodb.UpdateItem", request=request)
@@ -282,7 +287,7 @@ def test_healthy_connection_deferred_timeout_is_sdk_retryable():
     sdk = MockClient()
     session = mock_session()
     session.request.side_effect = ElastiCacheIntegrationsTimeoutError("timed out")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ReadTimeoutError):
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -299,7 +304,7 @@ def test_connection_errors_are_sdk_retryable(cache_error):
     sdk = MockClient()
     session = mock_session()
     session.request.side_effect = cache_error
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ConnectionClosedError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -312,7 +317,7 @@ def test_non_origin_rejection_is_non_retryable_and_does_not_fallback():
     session.is_connection_healthy = False
     rejection = ElastiCacheIntegrationsRejectedError("UNSUPPORTED", "rejected")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsRejectedError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -324,7 +329,7 @@ def test_auth_rejection_is_not_converted_to_a_connection_error():
     session = mock_session()
     rejection = ElastiCacheIntegrationsAuthError("IAM AUTH rejected: WRONGPASS")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
 
     with pytest.raises(ElastiCacheIntegrationsAuthError) as exc_info:
@@ -340,7 +345,7 @@ def test_retryable_code_is_sdk_retryable_without_fallback(code, operation):
     session = mock_session()
     rejection = ElastiCacheIntegrationsRejectedError(code, "outcome unknown")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsOriginError) as exc_info:
         sdk.meta.events.emit(f"before-send.dynamodb.{operation}", request=request)
@@ -354,7 +359,7 @@ def test_other_codes_are_non_retryable_without_fallback(code, operation):
     session = mock_session()
     rejection = ElastiCacheIntegrationsRejectedError(code, "rejected")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsRejectedError) as exc_info:
         sdk.meta.events.emit(f"before-send.dynamodb.{operation}", request=request)
@@ -368,7 +373,7 @@ def test_retryable_code_on_dropped_connection_is_not_retryable(code):
     session.is_connection_healthy = False
     rejection = ElastiCacheIntegrationsRejectedError(code, "outcome unknown")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsRejectedError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -381,7 +386,7 @@ def test_retryable_code_after_close_is_not_retryable():
     session.is_open = False
     rejection = ElastiCacheIntegrationsRejectedError("ORIGIN_ERROR", "origin unavailable")
     session.request.side_effect = rejection
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsRejectedError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -395,7 +400,7 @@ def test_malformed_response_is_non_retryable(operation):
     session.is_connection_healthy = False
     protocol_error = ElastiCacheIntegrationsProtocolError("malformed reply")
     session.request.side_effect = protocol_error
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsProtocolError) as exc_info:
         sdk.meta.events.emit(f"before-send.dynamodb.{operation}", request=request)
@@ -408,7 +413,7 @@ def test_shutdown_failure_is_not_retryable():
     session.is_open = False
     timeout = ElastiCacheIntegrationsTimeoutError("closed")
     session.request.side_effect = timeout
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     request = mock.Mock(method="POST", url="https://host/", headers={}, body=b"{}")
     with pytest.raises(ElastiCacheIntegrationsTimeoutError) as exc_info:
         sdk.meta.events.emit("before-send.dynamodb.GetItem", request=request)
@@ -420,7 +425,7 @@ def test_non_elasticache_integrations_error_propagates():
     sdk = MockClient()
     session = mock_session()
     session.request.side_effect = RuntimeError("bug")
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
     with pytest.raises(RuntimeError):
         _emit(sdk)
 
@@ -439,7 +444,21 @@ def test_cache_unavailable_reaches_the_application(caught_as):
     session.request.side_effect = ElastiCacheIntegrationsCacheUnavailable(
         endpoint_url="https://host/"
     )
-    hooks.ElastiCacheIntegrationsHandle(sdk, session)
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(session))
 
     with pytest.raises(caught_as):
+        _emit(sdk)
+
+
+def test_the_session_that_served_the_request_decides_whether_a_failure_is_retryable():
+    """Two sessions take turns. The second is closed when its request fails, so the failure is
+    raised as is, even though the first session is still open."""
+    sdk = MockClient()
+    first, second = mock_session(), mock_session()
+    hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(first, second))
+    assert _emit(sdk).status_code == 200  # served by `first`
+    second.is_open = False
+    second.request.side_effect = ElastiCacheIntegrationsConnectionLost("connection closed")
+
+    with pytest.raises(ElastiCacheIntegrationsConnectionLost):
         _emit(sdk)
