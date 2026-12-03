@@ -306,6 +306,7 @@ public final class ElastiCacheIntegrationsClient {
                                 .requestTimeoutMs(requestTimeoutMs())
                                 .reconnectPolicy(reconnectPolicy())
                                 .stalenessDurationSeconds(clientConfiguration.getCachePolicyTimeoutSeconds())
+                                .connectionPoolSize(clientConfiguration.getConnectionPoolSize())
                                 .originHttpClient(originHttpClient)
                                 .build();
             } catch (RuntimeException | Error failure) {
@@ -401,6 +402,7 @@ public final class ElastiCacheIntegrationsClient {
                                 .requestTimeoutMs(requestTimeoutMs())
                                 .reconnectPolicy(reconnectPolicy())
                                 .stalenessDurationSeconds(clientConfiguration.getCachePolicyTimeoutSeconds())
+                                .connectionPoolSize(clientConfiguration.getConnectionPoolSize())
                                 .originHttpClient(originAsyncHttpClient)
                                 .executor(asyncExecutor)
                                 .maxBufferedRequestBytes(asyncMaxBufferedRequestBytes)

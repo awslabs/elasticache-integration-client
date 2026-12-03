@@ -84,11 +84,16 @@ class ElastiCacheIntegrationsInterceptor implements ExecutionInterceptor {
             ElastiCacheIntegrationsSession session,
             SdkHttpClient originClient,
             boolean ownsOriginClient) {
-        this(session, originClient, ownsOriginClient, false, null);
+        this(
+                ElastiCacheIntegrationsSessionPool.of(session),
+                originClient,
+                ownsOriginClient,
+                false,
+                null);
     }
 
     ElastiCacheIntegrationsInterceptor(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             SdkHttpClient originClient,
             boolean ownsOriginClient,
             boolean ownsSession,
@@ -96,12 +101,7 @@ class ElastiCacheIntegrationsInterceptor implements ExecutionInterceptor {
         this.requestContext = new ElastiCacheIntegrationsRequestContext();
         this.httpClient =
                 new ElastiCacheIntegrationsHttpClient(
-                        session,
-                        requestContext,
-                        originClient,
-                        ownsOriginClient,
-                        ownsSession,
-                        ownedAuthProvider);
+                        pool, requestContext, originClient, ownsOriginClient, ownsSession, ownedAuthProvider);
     }
 
     /**
