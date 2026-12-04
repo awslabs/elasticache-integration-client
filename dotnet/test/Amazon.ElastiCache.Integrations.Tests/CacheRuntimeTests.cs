@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading.Channels;
 using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
@@ -19,6 +21,16 @@ public class CacheRuntimeTests
             ["Authorization"] = "origin-only",
             ["X-Amz-Security-Token"] = "origin-only",
         }, "{}"u8.ToArray(), "DynamoDB", "GetItem");
+
+    [Theory]
+    [InlineData(0, 75)]
+    [InlineData(0.5, 100)]
+    [InlineData(0.75, 112)]
+    public void ReconnectJitterVariesOnBothSidesOfTheCappedDelay(double sample, int expectedMs)
+    {
+        var policy = new ElastiCacheIntegrationsReconnectPolicy { BaseDelayMs = 10, MaxDelayMs = 100, Jitter = 0.25 };
+        Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), ElastiCacheIntegrationsCache.ReconnectDelay(policy, 10, sample));
+    }
 
     [Fact(Timeout = 15000)]
     public async Task SendsRequestsAndHandlesInBandAndDeferredReplies()
@@ -47,6 +59,7 @@ public class CacheRuntimeTests
 
     [Theory(Timeout = 15000)]
     [InlineData("-ERR unsupported\r\n", "HELLO 3 rejected: ERR")]
+    [InlineData("-{token}\r\n", "HELLO 3 rejected: ERR")]
     [InlineData("-NOPROTO RESP2 only\r\n", "HELLO 3 rejected: NOPROTO")]
     [InlineData("%1\r\n+proto\r\n:2\r\n", "Malformed HELLO 3 reply: expected a map reporting proto 3.")]
     public async Task RefusesFailedResp3Negotiation(string reply, string message)
@@ -54,13 +67,13 @@ public class CacheRuntimeTests
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var startup = OpenAsync(server, root, cancellationToken);
+        var options = Options(server, root, reconnect: new() { AttemptTimeoutMs = 1500, BaseDelayMs = 2000 });
+        var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
-        await server.SendAsync("+OK\r\n");
-        Assert.Equal(["HELLO", "3"], await server.ReadCommandAsync());
-        await server.SendAsync(reply);
-        Assert.Equal(message, (await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup)).Message);
+        var token = await ReadHelloAsync(server);
+        await server.SendAsync(reply.Replace("{token}", token, StringComparison.Ordinal));
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
+        Assert.Equal(message, Assert.IsType<ElastiCacheIntegrationsConnectionException>(error.InnerException).Message);
         await server.WaitForCloseAsync();
     }
 
@@ -73,27 +86,30 @@ public class CacheRuntimeTests
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var credentials = new RotatingCredentials();
-        var options = Options(server, wrongName ? root : null, tlsName: wrongName ? "wrong.example" : null);
+        var options = Options(server, wrongName ? root : null, tlsName: wrongName ? "wrong.example" : null,
+            reconnect: new() { AttemptTimeoutMs = 1500, BaseDelayMs = 2000 });
         var accept = server.AcceptAsync();
         var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(
             () => ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken));
-        Assert.IsType<AuthenticationException>(error.InnerException);
+        Assert.IsType<AuthenticationException>(Assert.IsType<ElastiCacheIntegrationsConnectionException>(error.InnerException).InnerException);
         await Record.ExceptionAsync(() => accept);
         Assert.Equal(0, credentials.Reads);
     }
 
-    [Fact(Timeout = 15000)]
-    public async Task AuthRejectionRedactsEchoedTokenAndSkipsConfig()
+    [Theory(Timeout = 15000)]
+    [InlineData("WRONGPASS")]
+    [InlineData("invalid-iam-credentials")]
+    public async Task AuthRejectionRedactsEchoedTokenAndSkipsConfig(string code)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var startup = OpenAsync(server, root, cancellationToken);
         await server.AcceptAsync();
-        var auth = await server.ReadCommandAsync();
-        await server.SendAsync($"-ERR {auth[2]}\r\n");
-        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
-        Assert.Equal("AUTH_ERROR", Assert.IsType<ElastiCacheIntegrationsRejectedException>(error.InnerException).Code);
+        var token = await ReadHelloAsync(server);
+        await server.SendAsync($"-{code} {token}\r\n");
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsAuthException>(() => startup);
+        Assert.Equal($"HELLO 3 rejected: {code}", error.Message);
         Assert.DoesNotContain("X-Amz-", error.ToString());
         await server.WaitForCloseAsync();
     }
@@ -104,11 +120,11 @@ public class CacheRuntimeTests
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var options = Options(server, root, reconnect: new() { ConnectAttempts = 2, BaseDelayMs = 1, MaxDelayMs = 1 });
+        var options = Options(server, root, reconnect: new() { BaseDelayMs = 1, MaxDelayMs = 1 });
         var credentials = new RotatingCredentials();
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken);
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
         await NegotiateAsync(server);
         await server.SendAsync("-CONFIG_INVALID overrides rejected\r\n");
 
@@ -212,7 +228,8 @@ public class CacheRuntimeTests
 
         var malformed = cache.SendAsync(Request, cancellationToken);
         Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
-        await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(() => cache.SendAsync(Request, cancellationToken));
+        var rejected = await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(() => cache.SendAsync(Request, cancellationToken));
+        Assert.Equal("too many in-flight requests (max 1)", rejected.Message);
         await server.SendAsync(":123\r\n");
         await Assert.ThrowsAsync<ElastiCacheIntegrationsProtocolException>(() => malformed);
 
@@ -235,7 +252,8 @@ public class CacheRuntimeTests
         await using var cache = await startup;
         var timedOut = cache.SendAsync(Request, cancellationToken);
         Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
-        await Assert.ThrowsAsync<ElastiCacheIntegrationsTimeoutException>(() => timedOut);
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsTimeoutException>(() => timedOut);
+        Assert.Equal("request timed out after 500ms", error.Message);
         await server.WaitForCloseAsync();
         await HandshakeAsync(server);
         await cache.DisposeAsync();
@@ -325,6 +343,29 @@ public class CacheRuntimeTests
     }
 
     [Fact(Timeout = 15000)]
+    public async Task RejectedConfigRefreshEmitsAnErrorAndKeepsTheCurrentConfig()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener();
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var startup = OpenAsync(server, root, cancellationToken);
+        await HandshakeAsync(server, config: """{"version":"1.0","refresh_interval":1}""");
+        await using var cache = await startup;
+
+        for (var refresh = 0; refresh < 2; refresh++)
+        {
+            Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+            await server.SendAsync("-CONFIG_INVALID private server detail\r\n");
+            var diagnostic = await listener.Events.Reader.ReadAsync(cancellationToken);
+            Assert.Equal(EventLevel.Error, diagnostic.Level);
+            Assert.Contains("CONFIG_INVALID", diagnostic.Message);
+            Assert.Empty(diagnostic.Payload!);
+            Assert.NotNull(cache.CurrentConfig);
+        }
+    }
+
+    [Fact(Timeout = 15000)]
     public async Task ScheduledConfigRefreshUsesTheReplacementConnection()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -344,7 +385,7 @@ public class CacheRuntimeTests
     }
 
     [Fact(Timeout = 15000)]
-    public async Task NullRefreshRenewsConfigAfterAnUnusableReply()
+    public async Task ANullReplyRestartsTheWindow()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
@@ -384,7 +425,7 @@ public class CacheRuntimeTests
 
         server.Drop();
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
         var sendStartedAt = Stopwatch.GetTimestamp();
         var send = cache.SendAsync(Request, cancellationToken);
         Assert.False(send.IsCompleted);
@@ -411,7 +452,6 @@ public class CacheRuntimeTests
         await using var server = new MockCache(root);
         var options = Options(server, root, reconnect: new()
         {
-            ConnectAttempts = 1,
             AttemptTimeoutMs = 1500,
             BaseDelayMs = 2000,
             MaxDelayMs = 2000,
@@ -423,7 +463,7 @@ public class CacheRuntimeTests
 
         server.Drop();
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
         await NegotiateAsync(server);
 
         var waiting = cache.SendAsync(Request, cancellationToken);
@@ -456,16 +496,16 @@ public class CacheRuntimeTests
         var options = Options(server, root, reconnect: new() { AttemptTimeoutMs = 1500 });
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
         await server.SendAsync("-ERR temporary authentication failure\r\n");
         await server.WaitForCloseAsync();
 
         if (stalls)
         {
             await server.AcceptAsync();
-            Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+            await ReadHelloAsync(server);
             var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
-            Assert.Equal("Opening the cache connection timed out after 1500 ms.", error.Message);
+            Assert.Equal("opening a connection timed out after 1500ms", error.Message);
             Assert.IsType<ElastiCacheIntegrationsConnectionException>(error.InnerException);
             await server.WaitForCloseAsync();
             Assert.False(server.HasPendingConnection);
@@ -476,6 +516,25 @@ public class CacheRuntimeTests
         await using var cache = await startup;
         Assert.Contains("X-Amz-Credential=TEST2%2F", retryToken);
         Assert.NotNull(cache.CurrentConfig);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task BringUpUsesTheStartupDeadlineForHelloAndConfig()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, requestTimeoutMs: 100);
+        var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
+        await server.AcceptAsync();
+        await ReadHelloAsync(server);
+        await Task.Delay(250, cancellationToken);
+        await NegotiateAsync(server);
+        await Task.Delay(250, cancellationToken);
+        await server.SendAsync(MockCache.Bulk(Config));
+        await using var cache = await startup;
+        Assert.NotNull(cache.CurrentConfig);
+        Assert.False(server.HasPendingConnection);
     }
 
     [Fact(Timeout = 15000)]
@@ -493,26 +552,26 @@ public class CacheRuntimeTests
         });
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
         await server.SendAsync("-ERR temporary authentication failure\r\n");
         await server.WaitForCloseAsync();
 
         var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
-        Assert.Equal("Opening the cache connection timed out after 1500 ms.", error.Message);
+        Assert.Equal("opening a connection timed out after 1500ms", error.Message);
         Assert.False(server.HasPendingConnection);
     }
 
     [Fact(Timeout = 15000)]
-    public async Task CancelingOpenDuringAuthClosesTheSocket()
+    public async Task CancelingOpenDuringHelloClosesTheSocket()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var options = Options(server, root, reconnect: new() { ConnectAttempts = 2 });
+        var options = Options(server, root);
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancel.Token);
         await server.AcceptAsync();
-        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await ReadHelloAsync(server);
 
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => startup);
@@ -523,7 +582,7 @@ public class CacheRuntimeTests
     [Theory(Timeout = 15000)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ReauthenticationRetriesOnTheSameConnection(bool providerFails)
+    public async Task ReauthRejectionOrProviderFailureKeepsTheConnectionOpen(bool providerFails)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
@@ -620,33 +679,46 @@ public class CacheRuntimeTests
             ConnectTimeoutMs = 3000,
             CachePolicyTimeoutSeconds = cachePolicyTimeoutSeconds,
             ReauthIntervalSeconds = reauthSeconds,
-            Reconnect = reconnect ?? new() { ConnectAttempts = 1, Jitter = 0 },
+            Reconnect = reconnect ?? new() { Jitter = 0 },
         };
 
     private static async Task<string> HandshakeAsync(MockCache server, string config = Config)
     {
         await server.AcceptAsync();
-        var auth = await server.ReadCommandAsync();
-        Assert.Equal(3, auth.Length);
-        Assert.Equal("AUTH", auth[0]);
-        Assert.Equal("default.iam-user", auth[1]);
-        Assert.StartsWith("test-cache/?Action=connect&User=default.iam-user&ResourceType=ServerlessCache", auth[2]);
-        await FinishHandshakeAsync(server, config);
-        return auth[2];
-    }
-
-    private static async Task FinishHandshakeAsync(MockCache server, string config = Config)
-    {
+        var token = await ReadHelloAsync(server);
         await NegotiateAsync(server);
         await server.SendAsync(MockCache.Bulk(config));
+        return token;
+    }
+
+    private static async Task<string> ReadHelloAsync(MockCache server)
+    {
+        var hello = await server.ReadCommandAsync();
+        Assert.Equal(5, hello.Length);
+        Assert.Equal(["HELLO", "3", "AUTH", "default.iam-user"], hello[..4]);
+        Assert.StartsWith("test-cache/?Action=connect&User=default.iam-user&ResourceType=ServerlessCache", hello[4]);
+        return hello[4];
     }
 
     private static async Task NegotiateAsync(MockCache server)
     {
-        await server.SendAsync("+OK\r\n");
-        Assert.Equal(["HELLO", "3"], await server.ReadCommandAsync());
         await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
         Assert.Equal(["aws.config", """{"version":"1.0"}"""], await server.ReadCommandAsync());
+    }
+
+    private sealed class CacheEventListener : EventListener
+    {
+        public Channel<EventWrittenEventArgs> Events { get; } = Channel.CreateUnbounded<EventWrittenEventArgs>();
+
+        protected override void OnEventSourceCreated(EventSource eventSource)
+        {
+            if (eventSource.Name == "Amazon-ElastiCache-Integrations")
+            {
+                EnableEvents(eventSource, EventLevel.Error);
+            }
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData) => Events.Writer.TryWrite(eventData);
     }
 
     private sealed class RotatingCredentials : AWSCredentials

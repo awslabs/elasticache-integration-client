@@ -40,7 +40,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         _configRefresher = Refresher.RunAsync(ConfigRefreshInterval, RefreshConfigAsync, jitter, _stop.Token);
         var authInterval = TimeSpan.FromSeconds(options.ReauthIntervalSeconds);
         _reauthRefresher = Refresher.RunAsync(() => authInterval, ReauthenticateAsync, jitter, _stop.Token,
-            failures => ReconnectDelay(options.Reconnect, failures));
+            failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()));
         _reconnectLoop = ReconnectLoopAsync(connection, _stop.Token);
     }
 
@@ -98,7 +98,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_admission.Wait(0))
             {
-                throw new ElastiCacheIntegrationsRequestNotSentException($"The cache session already has {_options.MaxPending} requests in flight.");
+                throw new ElastiCacheIntegrationsRequestNotSentException($"too many in-flight requests (max {_options.MaxPending})");
             }
 
             connection = _connection!;
@@ -141,14 +141,14 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         Exception? lastFailure = null;
         try
         {
-            for (var attempt = 1; ; attempt++)
+            for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 try
                 {
                     return await ConnectAsync(options, auth, overrides, deadline.Token).ConfigureAwait(false);
                 }
-                catch (ElastiCacheIntegrationsConnectionException error) when (attempt < options.Reconnect.ConnectAttempts)
+                catch (ElastiCacheIntegrationsConnectionException error)
                 {
                     lastFailure = error;
                     await BackoffAsync(options.Reconnect, attempt, deadline.Token).ConfigureAwait(false);
@@ -159,7 +159,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             throw new ElastiCacheIntegrationsConnectionException(
-                $"Opening the cache connection timed out after {options.Reconnect.AttemptTimeoutMs} ms.", lastFailure);
+                $"opening a connection timed out after {options.Reconnect.AttemptTimeoutMs}ms", lastFailure);
         }
     }
 
@@ -277,8 +277,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 }
             }
         }
-        catch (ElastiCacheIntegrationsException)
+        catch (ElastiCacheIntegrationsException error)
         {
+            if (error is ElastiCacheIntegrationsOverridesRejectedException)
+            {
+                CacheEventSource.Log.ConfigRefreshRejected();
+            }
+
             bool stale;
             lock (_gate)
             {
@@ -301,13 +306,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     }
 
     private static Task BackoffAsync(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, CancellationToken cancellationToken) =>
-        Task.Delay(ReconnectDelay(policy, attempt), cancellationToken);
+        Task.Delay(ReconnectDelay(policy, attempt, Random.Shared.NextDouble()), cancellationToken);
 
-    private static TimeSpan ReconnectDelay(ElastiCacheIntegrationsReconnectPolicy policy, int attempt)
+    internal static TimeSpan ReconnectDelay(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, double sample)
     {
         var delay = Math.Min((long)policy.BaseDelayMs << Math.Min(attempt - 1, 31), policy.MaxDelayMs);
-        var jittered = delay * (1 - policy.Jitter * Random.Shared.NextDouble());
-        return TimeSpan.FromMilliseconds(Math.Max(1, (int)jittered));
+        var jittered = delay * (1 + policy.Jitter * (2 * sample - 1));
+        return TimeSpan.FromMilliseconds((int)Math.Clamp(jittered, 1, int.MaxValue));
     }
 
     private static TaskCompletionSource<ElastiCacheIntegrationsConnector> NewAvailability() =>

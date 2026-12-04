@@ -102,9 +102,6 @@ public sealed partial class ElastiCacheIntegrationsClientOptions
 /// <summary>How connection attempts are retried.</summary>
 public sealed class ElastiCacheIntegrationsReconnectPolicy
 {
-    /// <summary>Optional cap on startup attempts within the overall timeout.</summary>
-    public int ConnectAttempts { get; init; } = int.MaxValue;
-
     /// <summary>
     /// Timeout in milliseconds for all startup attempts and their backoff, for each background
     /// reconnect attempt, and for requests waiting since the connection was lost.
@@ -114,7 +111,7 @@ public sealed class ElastiCacheIntegrationsReconnectPolicy
     /// <summary>First backoff delay in milliseconds. It doubles up to <see cref="MaxDelayMs"/>.</summary>
     public int BaseDelayMs { get; init; } = 100;
 
-    /// <summary>Largest backoff delay in milliseconds.</summary>
+    /// <summary>Largest backoff delay in milliseconds before jitter.</summary>
     public int MaxDelayMs { get; init; } = 3200;
 
     /// <summary>Random share of each delay, in [0, 1).</summary>

@@ -17,6 +17,16 @@ public class ProtocolVectorTests
 
     public static TheoryData<string> DecodeVectors => SharedFixtures.Names(Vectors, "decode");
 
+    [Fact]
+    public void EncodesHelloWithAuth()
+    {
+        var vector = SharedFixtures.Load("hello-auth-vector.json");
+        var frame = new ArrayBufferWriter<byte>();
+        ElastiCacheIntegrationsConnector.WriteHello(frame, vector.GetProperty("user_id").GetString()!,
+            vector.GetProperty("token").GetString()!);
+        Assert.Equal(Encoding.UTF8.GetBytes(vector.GetProperty("frame").GetString()!), frame.WrittenSpan.ToArray());
+    }
+
     [Theory]
     [MemberData(nameof(EncodeVectors))]
     public void Encodes(string name) =>

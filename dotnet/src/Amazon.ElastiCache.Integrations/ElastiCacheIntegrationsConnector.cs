@@ -51,11 +51,12 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     private void Start() => _readLoop = ReadLoopAsync();
 
     /// <summary>
-    /// One bring-up attempt: TCP, TLS, <c>AUTH</c>, <c>HELLO 3</c>, then
+    /// One bring-up attempt: TCP, TLS, <c>HELLO 3 AUTH</c>, then
     /// <c>aws.config</c> with the overrides. The session retries failed attempts.
     /// </summary>
     /// <exception cref="ElastiCacheIntegrationsConfigurationException">The auth provider found the options invalid.</exception>
     /// <exception cref="ElastiCacheIntegrationsOverridesRejectedException">The cache rejected the overrides.</exception>
+    /// <exception cref="ElastiCacheIntegrationsAuthException">The cache rejected the IAM credentials.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionException">Any other bring-up failure.</exception>
     public static async Task<ElastiCacheIntegrationsConnector> OpenAsync(
         ElastiCacheIntegrationsClientOptions options,
@@ -68,11 +69,10 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         connection.Start();
         try
         {
-            await connection.ReauthenticateAsync(cancellationToken).ConfigureAwait(false);
             await connection.HelloAsync(cancellationToken).ConfigureAwait(false);
             var frame = new ArrayBufferWriter<byte>();
             ElastiCacheIntegrationsProtocol.WriteConfig(frame, overridesJson);
-            var reply = await connection.ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+            var reply = await connection.ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, Timeout.Infinite, cancellationToken).ConfigureAwait(false);
             try
             {
                 connection._config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: false);
@@ -93,7 +93,9 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         {
             connection.Dispose();
             await connection._readLoop.ConfigureAwait(false);
-            if (e is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsOverridesRejectedException or ElastiCacheIntegrationsConnectionException || (e is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            if (e is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsOverridesRejectedException
+                or ElastiCacheIntegrationsConnectionException or ElastiCacheIntegrationsAuthException
+                || (e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
                 throw;
             }
@@ -132,7 +134,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            var error = new ElastiCacheIntegrationsTimeoutException($"AUTH exceeded {_options.CacheRequestTimeoutMs} ms.");
+            var error = new ElastiCacheIntegrationsTimeoutException($"request timed out after {_options.CacheRequestTimeoutMs}ms");
             Kill(error.Message, error);
             throw error;
         }
@@ -159,13 +161,25 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
 
     private async Task HelloAsync(CancellationToken cancellationToken)
     {
+        var auth = await _auth.GetAuthAsync(cancellationToken).ConfigureAwait(false);
         var frame = new ArrayBufferWriter<byte>();
-        RespEncoder.WriteCommand(frame, "HELLO", "3");
-        var reply = await ExecuteAsync("HELLO 3", frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, cancellationToken)
+        WriteHello(frame, auth.UserId, auth.Token);
+        var reply = await ExecuteAsync("HELLO 3", frame.WrittenMemory, false, Timeout.Infinite, cancellationToken)
             .ConfigureAwait(false);
         if (reply is RespError error)
         {
-            throw new ElastiCacheIntegrationsConnectionException($"HELLO 3 rejected: {error.Code}");
+            // A server can echo the token anywhere in its error reply. Include only a short error identifier.
+            var code = error.Code.Length is > 0 and <= 64
+                && error.Code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')
+                ? error.Code
+                : "ERR";
+            var message = $"HELLO 3 rejected: {code}";
+            if (code is "WRONGPASS" or "invalid-iam-credentials")
+            {
+                throw new ElastiCacheIntegrationsAuthException(message);
+            }
+
+            throw new ElastiCacheIntegrationsConnectionException(message);
         }
 
         if (reply is not RespMap map || !map.Entries.Any(entry => entry.Value is RespInteger { Value: 3 }
@@ -175,6 +189,9 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
             throw new ElastiCacheIntegrationsProtocolException("Malformed HELLO 3 reply: expected a map reporting proto 3.");
         }
     }
+
+    internal static void WriteHello(IBufferWriter<byte> frame, string userId, string token) =>
+        RespEncoder.WriteCommand(frame, "HELLO", "3", "AUTH", userId, token);
 
     /// <summary>Sends <c>aws.request</c> and returns its final reply: served, or rejected by the cache.</summary>
     /// <exception cref="ElastiCacheIntegrationsRequestNotSentException">Too many requests in flight; nothing was sent.</exception>
@@ -221,7 +238,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
 
                 wait.Token.ThrowIfCancellationRequested();
                 slot = _pending.TryAdd(deferrable) ?? throw new ElastiCacheIntegrationsRequestNotSentException(
-                    $"The connection already has {_options.MaxPending} requests in flight.");
+                    $"too many in-flight requests (max {_options.MaxPending})");
                 if (!slot.Reply.IsCompleted)
                 {
                     await _stream.WriteAsync(frame, wait.Token).ConfigureAwait(false);
@@ -247,7 +264,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
             cancellationToken.ThrowIfCancellationRequested();
             if (deadline.IsCancellationRequested)
             {
-                throw new ElastiCacheIntegrationsTimeoutException($"{command} exceeded {timeoutMs} ms.");
+                throw new ElastiCacheIntegrationsTimeoutException($"request timed out after {timeoutMs}ms");
             }
 
             if (slot?.Reply.IsCompleted == true)
