@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -384,9 +385,18 @@ public class CacheRuntimeTests
         server.Drop();
         await server.AcceptAsync();
         Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        var sendStartedAt = Stopwatch.GetTimestamp();
         var send = cache.SendAsync(Request, cancellationToken);
         Assert.False(send.IsCompleted);
         await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => send);
+
+        // The timer can fire early due to millisecond rounding. The outage started before this send.
+        var remaining = TimeSpan.FromMilliseconds(attemptTimeoutMs) - Stopwatch.GetElapsedTime(sendStartedAt);
+        while (remaining > TimeSpan.Zero)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), cancellationToken);
+            remaining = TimeSpan.FromMilliseconds(attemptTimeoutMs) - Stopwatch.GetElapsedTime(sendStartedAt);
+        }
 
         var lateSend = cache.SendAsync(Request, cancellationToken);
         Assert.True(lateSend.IsCompleted);
