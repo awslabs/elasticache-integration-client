@@ -18,7 +18,6 @@
 
   <ItemGroup>
     <None Include="../../../shared/protocol-vectors.json" Link="shared/protocol-vectors.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../../shared/hello-auth-vector.json" Link="shared/hello-auth-vector.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

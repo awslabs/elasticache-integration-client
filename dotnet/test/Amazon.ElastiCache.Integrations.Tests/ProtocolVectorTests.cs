@@ -17,16 +17,6 @@ public class ProtocolVectorTests
 
     public static TheoryData<string> DecodeVectors => SharedFixtures.Names(Vectors, "decode");
 
-    [Fact]
-    public void EncodesHelloWithAuth()
-    {
-        var vector = SharedFixtures.Load("hello-auth-vector.json");
-        var frame = new ArrayBufferWriter<byte>();
-        ElastiCacheIntegrationsConnector.WriteHello(frame, vector.GetProperty("user_id").GetString()!,
-            vector.GetProperty("token").GetString()!);
-        Assert.Equal(Encoding.UTF8.GetBytes(vector.GetProperty("frame").GetString()!), frame.WrittenSpan.ToArray());
-    }
-
     [Theory]
     [MemberData(nameof(EncodeVectors))]
     public void Encodes(string name) =>
@@ -44,11 +34,16 @@ public class ProtocolVectorTests
         Assert.Equal("decode,description,encode", SharedFixtures.Keys(Vectors));
         foreach (var vector in Vectors.GetProperty("encode").EnumerateArray())
         {
-            Assert.Contains(SharedFixtures.Keys(vector), new[] { "frame,name,request", "frame,name,overrides" });
+            Assert.Contains(SharedFixtures.Keys(vector), new[] { "frame,name,request", "frame,name,overrides", "frame,hello_auth,name" });
             if (vector.TryGetProperty("request", out var request))
             {
                 Assert.Equal("body,headers,metadata,method,url", SharedFixtures.Keys(request));
                 Assert.Equal("operation,service", SharedFixtures.Keys(request.GetProperty("metadata")));
+            }
+
+            if (vector.TryGetProperty("hello_auth", out var hello))
+            {
+                Assert.Equal("token,user_id", SharedFixtures.Keys(hello));
             }
         }
 
@@ -85,6 +80,11 @@ public class ProtocolVectorTests
                 headers,
                 Encoding.UTF8.GetBytes(request.GetProperty("body").GetString()!),
                 new RequestMetadata(metadata.GetProperty("service").GetString()!, metadata.GetProperty("operation").GetString()!)));
+        }
+        else if (vector.TryGetProperty("hello_auth", out var hello))
+        {
+            ElastiCacheIntegrationsConnector.WriteHello(frame, hello.GetProperty("user_id").GetString()!,
+                hello.GetProperty("token").GetString()!);
         }
         else if (vector.GetProperty("overrides") is { ValueKind: JsonValueKind.Null })
         {

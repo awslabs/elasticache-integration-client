@@ -43,4 +43,4 @@ dotnet build -warnaserror
 dotnet test
 ```
 
-Runtime tests use a loopback TLS server and synthetic AWS credentials. Protocol alignment tests use the shared protocol and authenticated handshake vectors.
+Runtime tests use a loopback TLS server and synthetic AWS credentials. Protocol alignment tests use `shared/protocol-vectors.json`, including the authenticated handshake.

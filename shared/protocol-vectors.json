@@ -2,6 +2,14 @@
   "description": "Cross-client ElastiCache Integrations wire vectors. Every string is compared as its UTF-8 bytes. Python is the reference client: its output defines each expected value.",
   "encode": [
     {
+      "name": "hello_auth",
+      "hello_auth": {
+        "user_id": "test-user",
+        "token": "example-token"
+      },
+      "frame": "*5\r\n$5\r\nHELLO\r\n$1\r\n3\r\n$4\r\nAUTH\r\n$9\r\ntest-user\r\n$13\r\nexample-token\r\n"
+    },
+    {
       "name": "request_dynamodb_get_item",
       "request": {
         "method": "POST",

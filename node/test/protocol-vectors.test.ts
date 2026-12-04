@@ -32,6 +32,7 @@ interface EncodeVector {
     metadata: { service: string; operation: string };
   };
   overrides?: Record<string, unknown> | null;
+  hello_auth?: { user_id: string; token: string };
   frame: string;
 }
 
@@ -80,6 +81,19 @@ function knownGap(name: string, fragment: string, check: () => void): () => void
 }
 
 function assertEncodes(vector: EncodeVector): void {
+  if (vector.hello_auth) {
+    const { user_id, token } = vector.hello_auth;
+    const frame = encodeResp(
+      "HELLO",
+      Buffer.from("3", "ascii"),
+      Buffer.from("AUTH", "ascii"),
+      Buffer.from(user_id, "utf8"),
+      Buffer.from(token, "utf8"),
+    );
+    expect(frame).toEqual(Buffer.from(vector.frame, "utf8"));
+    return;
+  }
+
   const [command, args] = vector.request
     ? serializeRequest(
         new ElastiCacheIntegrationsRequest({
@@ -148,10 +162,15 @@ describe("shared protocol vectors", () => {
     const keys = (value: object) => Object.keys(value).sort().join(",");
     expect(keys(VECTORS)).toBe("decode,description,encode");
     for (const vector of VECTORS.encode) {
-      expect(["frame,name,request", "frame,name,overrides"]).toContain(keys(vector));
+      expect(["frame,name,request", "frame,name,overrides", "frame,hello_auth,name"]).toContain(
+        keys(vector),
+      );
       if (vector.request) {
         expect(keys(vector.request)).toBe("body,headers,metadata,method,url");
         expect(keys(vector.request.metadata)).toBe("operation,service");
+      }
+      if (vector.hello_auth) {
+        expect(keys(vector.hello_auth)).toBe("token,user_id");
       }
     }
     for (const vector of VECTORS.decode) {
