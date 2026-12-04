@@ -52,6 +52,15 @@ public class ElastiCacheIntegrationsConnectionException : ElastiCacheIntegration
     }
 }
 
+/// <summary>The cache rejected the IAM credentials during connection setup.</summary>
+public sealed class ElastiCacheIntegrationsAuthException : ElastiCacheIntegrationsException
+{
+    /// <summary>Creates the exception with a message.</summary>
+    public ElastiCacheIntegrationsAuthException(string message) : base(message)
+    {
+    }
+}
+
 /// <summary>No cache connection is usable within the configured reconnect wait.</summary>
 /// <remarks>
 /// The AWS SDK can retry this transport error according to its configured retry policy.

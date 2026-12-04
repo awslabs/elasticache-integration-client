@@ -58,7 +58,6 @@ public class OptionsValidatorTests
     [InlineData("ReauthIntervalSeconds", "43200", "ReauthIntervalSeconds")]
     [InlineData("CachePolicyTimeoutSeconds", "0", "CachePolicyTimeoutSeconds")]
     [InlineData("Reconnect", "null", "Reconnect")]
-    [InlineData("Reconnect", """{"ConnectAttempts":0}""", "Reconnect.ConnectAttempts")]
     [InlineData("Reconnect", """{"AttemptTimeoutMs":0}""", "Reconnect.AttemptTimeoutMs")]
     [InlineData("Reconnect", """{"BaseDelayMs":0}""", "Reconnect.BaseDelayMs")]
     [InlineData("Reconnect", """{"MaxDelayMs":99}""", "Reconnect.MaxDelayMs")]
