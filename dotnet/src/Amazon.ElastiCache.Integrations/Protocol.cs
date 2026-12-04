@@ -14,8 +14,6 @@ internal static class ServerErrors
 {
     public const string ConfigInvalid = "CONFIG_INVALID";
     public const string AuthError = "AUTH_ERROR";
-    public const string Moved = "MOVED";
-    public const string NoAuth = "NOAUTH";
 
     /// <summary>A reply with no usable code, such as <c>-\r\n</c>, gets the code <c>ERR</c>.</summary>
     public static ElastiCacheIntegrationsRejectedException ToException(RespError error)

@@ -39,9 +39,7 @@ internal sealed class PendingRequests(int maxPending)
     private readonly object _lock = new();
     private readonly Queue<PendingSlot> _fifo = new();
     private readonly Dictionary<string, PendingSlot> _deferred = new(StringComparer.Ordinal);
-    private readonly TaskCompletionSource _empty = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private (string Message, Exception? Cause)? _failure;
-    private bool _draining;
 
     /// <summary>
     /// Adds a slot at the FIFO tail. Null when <c>maxPending</c> slots are in use. After
@@ -81,7 +79,6 @@ internal sealed class PendingRequests(int maxPending)
             }
 
             slot.Resolve(value);
-            CheckEmpty();
         }
     }
 
@@ -128,7 +125,6 @@ internal sealed class PendingRequests(int maxPending)
             }
 
             slot.Resolve(value);
-            CheckEmpty();
             return true;
         }
     }
@@ -144,21 +140,8 @@ internal sealed class PendingRequests(int maxPending)
             }
 
             _deferred.Remove(id);
-            CheckEmpty();
             return true;
         }
-    }
-
-    /// <summary>Completes once no slot is pending. Call after new commands stop.</summary>
-    public Task WhenEmptyAsync()
-    {
-        lock (_lock)
-        {
-            _draining = true;
-            CheckEmpty();
-        }
-
-        return _empty.Task;
     }
 
     /// <summary>Fails every pending slot, and every later <see cref="TryAdd"/>.</summary>
@@ -171,20 +154,11 @@ internal sealed class PendingRequests(int maxPending)
             slots = [.. _fifo, .. _deferred.Values];
             _fifo.Clear();
             _deferred.Clear();
-            _empty.TrySetResult();
         }
 
         foreach (var slot in slots)
         {
             slot.Fail(new ElastiCacheIntegrationsConnectionLostException(message, cause));
-        }
-    }
-
-    private void CheckEmpty()
-    {
-        if (_draining && _fifo.Count == 0 && _deferred.Count == 0)
-        {
-            _empty.TrySetResult();
         }
     }
 }

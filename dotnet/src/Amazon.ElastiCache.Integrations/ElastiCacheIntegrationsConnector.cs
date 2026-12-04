@@ -10,7 +10,7 @@ namespace Amazon.ElastiCache.Integrations;
 /// writing the command, so the FIFO order is the wire order, and one reader task resolves the
 /// slots. Thread safe. A dead connection stays dead; reconnecting is the session's job.
 /// </summary>
-internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDisposable
+internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisposable
 {
     private readonly Stream _stream;
     private readonly ReplyReader _reader;
@@ -24,22 +24,19 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
     private Task _readLoop = Task.CompletedTask;
     private const string ClosedReason = "The connection was closed.";
 
-    private volatile bool _closing;
     private int _dead;
 
-    private ElastiCacheIntegrationsConnection(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth)
+    private ElastiCacheIntegrationsConnector(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth)
     {
         _stream = stream;
         _auth = auth;
         _options = options;
         _reader = new ReplyReader(stream, options.MaxResponseSize);
-        _pending = new PendingRequests(options.MaxPending == int.MaxValue ? int.MaxValue : options.MaxPending + 1);
+        // Config refresh and reauthentication each need a slot even when application admission is full.
+        _pending = new PendingRequests((int)Math.Min(int.MaxValue, (long)options.MaxPending + 2));
     }
 
-    /// <summary>True after <c>HELLO 3</c> succeeded: the cache may defer <c>aws.request</c> replies.</summary>
-    private bool Resp3 { get; set; }
-
-    public bool IsOpen => Volatile.Read(ref _dead) == 0 && !_closing;
+    public bool IsOpen => Volatile.Read(ref _dead) == 0;
 
     /// <summary>Completes once the connection dies or is closed.</summary>
     public Task Closed => _closed.Task;
@@ -50,116 +47,128 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
     private void Start() => _readLoop = ReadLoopAsync();
 
     /// <summary>
-    /// One bring-up attempt: TCP, TLS, <c>AUTH</c>, <c>HELLO 3</c> (RESP2 if refused), then
+    /// One bring-up attempt: TCP, TLS, <c>AUTH</c>, <c>HELLO 3</c>, then
     /// <c>aws.config</c> with the overrides. The session retries failed attempts.
     /// </summary>
     /// <exception cref="ElastiCacheIntegrationsConfigurationException">The auth provider found the options invalid.</exception>
     /// <exception cref="ElastiCacheIntegrationsOverridesRejectedException">The cache rejected the overrides.</exception>
-    /// <exception cref="ElastiCacheIntegrationsConnectionException">Any other failure; after the transport, the message names the step.</exception>
-    public static async Task<ElastiCacheIntegrationsConnection> OpenAsync(
+    /// <exception cref="ElastiCacheIntegrationsConnectionException">Any other bring-up failure.</exception>
+    public static async Task<ElastiCacheIntegrationsConnector> OpenAsync(
         ElastiCacheIntegrationsClientOptions options,
         IamAuthTokenProvider auth,
         ReadOnlyMemory<byte> overridesJson,
         CancellationToken cancellationToken)
     {
         var stream = await Transport.ConnectAsync(options, cancellationToken).ConfigureAwait(false);
-        var connection = new ElastiCacheIntegrationsConnection(stream, options, auth);
+        var connection = new ElastiCacheIntegrationsConnector(stream, options, auth);
         connection.Start();
-        var step = "AUTH";
         try
         {
             await connection.ReauthenticateAsync(cancellationToken).ConfigureAwait(false);
-            step = "HELLO";
             await connection.HelloAsync(cancellationToken).ConfigureAwait(false);
-            step = ElastiCacheIntegrationsProtocol.ConfigCommand;
             var frame = new ArrayBufferWriter<byte>();
             ElastiCacheIntegrationsProtocol.WriteConfig(frame, overridesJson);
-            var reply = await connection.ExecuteAsync(step, frame.WrittenMemory, false, options.ConfigTimeoutMs, cancellationToken).ConfigureAwait(false);
-            connection._config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: false);
+            var reply = await connection.ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                connection._config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: false);
+            }
+            catch (ElastiCacheIntegrationsRejectedException e)
+            {
+                throw new ElastiCacheIntegrationsConnectionException($"aws.config rejected: {e.Code}", e);
+            }
+
+            if (!connection.IsOpen)
+            {
+                throw new ElastiCacheIntegrationsConnectionException("aws.config failed: the connection closed during bring-up.");
+            }
+
             return connection;
         }
         catch (Exception e)
         {
             connection.Dispose();
             await connection._readLoop.ConfigureAwait(false);
-            if (e is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsOverridesRejectedException || (e is OperationCanceledException && cancellationToken.IsCancellationRequested))
+            if (e is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsOverridesRejectedException or ElastiCacheIntegrationsConnectionException || (e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
                 throw;
             }
 
-            throw new ElastiCacheIntegrationsConnectionException($"{step} failed during bring-up: {e.Message}", e);
+            throw new ElastiCacheIntegrationsConnectionException(e.Message, e);
         }
     }
 
     /// <summary><c>AUTH</c> with a fresh token from the auth provider.</summary>
     /// <exception cref="ElastiCacheIntegrationsConnectionException">The auth provider failed. A <see cref="ElastiCacheIntegrationsException"/> from it passes unchanged.</exception>
     /// <exception cref="ElastiCacheIntegrationsRejectedException">The cache rejected the token.</exception>
-    /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.ConfigTimeoutMs"/>.</exception>
+    /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">A reply other than <c>+OK</c> or an error.</exception>
     public async Task ReauthenticateAsync(CancellationToken cancellationToken)
     {
-        using var deadline = new CancellationTokenSource(_options.ConfigTimeoutMs);
+        using var deadline = new CancellationTokenSource(_options.CacheRequestTimeoutMs);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
             var auth = await _auth.GetAuthAsync(linked.Token).ConfigureAwait(false);
             var frame = new ArrayBufferWriter<byte>();
             RespEncoder.WriteCommand(frame, "AUTH", auth.UserId, auth.Token);
-            switch (await ExecuteAsync("AUTH", frame.WrittenMemory, false, _options.ConfigTimeoutMs, linked.Token).ConfigureAwait(false))
+            switch (await ExecuteAsync("AUTH", frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, linked.Token).ConfigureAwait(false))
             {
                 case RespSimpleString { Value: "OK" }:
                     return;
                 case RespError:
                     // AUTH errors can echo the submitted token.
-                    throw new ElastiCacheIntegrationsRejectedException(ServerErrors.AuthError, "The cache rejected IAM authentication.");
+                    throw new ElastiCacheIntegrationsRejectedException(ServerErrors.AuthError, "AUTH rejected: the cache rejected IAM authentication.");
                 default:
-                    throw new ElastiCacheIntegrationsProtocolException("Malformed AUTH reply: expected +OK.");
+                    var error = new ElastiCacheIntegrationsProtocolException("Malformed AUTH reply: expected +OK.");
+                    Kill(error.Message, error);
+                    throw error;
             }
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            throw new ElastiCacheIntegrationsTimeoutException($"AUTH exceeded {_options.ConfigTimeoutMs} ms.");
+            var error = new ElastiCacheIntegrationsTimeoutException($"AUTH exceeded {_options.CacheRequestTimeoutMs} ms.");
+            Kill(error.Message, error);
+            throw error;
         }
     }
 
-    /// <summary>Sends the no-argument <c>aws.config</c>. Null means the config is unchanged.</summary>
+    /// <summary>Sends the no-argument <c>aws.config</c>. A null reply keeps the current config.</summary>
     /// <exception cref="ElastiCacheIntegrationsRejectedException">An error reply; the config is kept.</exception>
     /// <exception cref="ElastiCacheIntegrationsOverridesRejectedException">The cache rejected the overrides.</exception>
-    /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.ConfigTimeoutMs"/>.</exception>
+    /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">A reply that is not a config.</exception>
-    public async Task<ResolvedConfig?> RefreshConfigAsync(CancellationToken cancellationToken)
+    public async Task RefreshConfigAsync(CancellationToken cancellationToken)
     {
         var frame = new ArrayBufferWriter<byte>();
         ElastiCacheIntegrationsProtocol.WriteConfigRefresh(frame);
-        var reply = await ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, _options.ConfigTimeoutMs, cancellationToken)
+        var reply = await ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, cancellationToken)
             .ConfigureAwait(false);
         var config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: true);
         if (config is not null)
         {
             Volatile.Write(ref _config, config);
         }
-
-        return config;
     }
 
     private async Task HelloAsync(CancellationToken cancellationToken)
     {
         var frame = new ArrayBufferWriter<byte>();
         RespEncoder.WriteCommand(frame, "HELLO", "3");
-        switch (await ExecuteAsync("HELLO", frame.WrittenMemory, false, _options.ConfigTimeoutMs, cancellationToken).ConfigureAwait(false))
+        var reply = await ExecuteAsync("HELLO 3", frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, cancellationToken)
+            .ConfigureAwait(false);
+        if (reply is RespError error)
         {
-            case RespMap:
-                Resp3 = true;
-                break;
-            // RESP2 only when the server has no HELLO (ERR) or no RESP3 (NOPROTO); any other error fails the attempt.
-            case RespError { Code: "ERR" or "NOPROTO" }:
-                break;
-            case RespError error:
-                throw ServerErrors.ToException(error);
-            default:
-                throw new ElastiCacheIntegrationsProtocolException("Malformed HELLO reply: expected a map.");
+            throw new ElastiCacheIntegrationsConnectionException($"HELLO 3 rejected: {error.Code}");
+        }
+
+        if (reply is not RespMap map || !map.Entries.Any(entry => entry.Value is RespInteger { Value: 3 }
+                && (entry.Key is RespSimpleString { Value: "proto" }
+                    || entry.Key is RespBlobString blob && blob.Value.Span.SequenceEqual("proto"u8))))
+        {
+            throw new ElastiCacheIntegrationsProtocolException("Malformed HELLO 3 reply: expected a map reporting proto 3.");
         }
     }
 
@@ -173,10 +182,14 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
         var frame = new ArrayBufferWriter<byte>();
         ElastiCacheIntegrationsProtocol.WriteRequest(frame, request);
         var value = await ExecuteAsync(
-            ElastiCacheIntegrationsProtocol.RequestCommand, frame.WrittenMemory, Resp3, _options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+            ElastiCacheIntegrationsProtocol.RequestCommand, frame.WrittenMemory, true, _options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+
+        if (value is RespError { Code: ServerErrors.AuthError })
+        {
+            Kill("The cache requires a new connection.", null);
+        }
 
         // A deferred request resolves with the push's inner reply, and +id is not valid there.
-        // On RESP2 nothing is deferred, so a +id in band fails this request the same way.
         return ElastiCacheIntegrationsProtocol.ParseRequestReply(value, inBand: false) switch
         {
             RequestReply.Served reply => reply.Response,
@@ -199,7 +212,7 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
             {
                 if (!IsOpen)
                 {
-                    throw new ElastiCacheIntegrationsConnectionLostException("The cache connection is closed.");
+                    throw new ElastiCacheIntegrationsConnectionLostException($"{command} failed: the cache connection is closed.");
                 }
 
                 wait.Token.ThrowIfCancellationRequested();
@@ -238,12 +251,12 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
                 return await slot.Reply.ConfigureAwait(false);
             }
 
-            throw new ElastiCacheIntegrationsConnectionLostException("The cache connection is closed.");
+            throw new ElastiCacheIntegrationsConnectionLostException($"{command} failed: the cache connection is closed.");
         }
         catch (Exception e) when (e is IOException or ObjectDisposedException)
         {
             Kill("Writing to the cache failed.", e);
-            throw new ElastiCacheIntegrationsConnectionLostException("The cache connection was lost.", e);
+            throw new ElastiCacheIntegrationsConnectionLostException($"{command} failed: the cache connection was lost.", e);
         }
     }
 
@@ -278,31 +291,15 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
     {
         switch (value)
         {
-            case RespPush push when Resp3:
+            case RespPush push:
                 var (requestId, reply) = ElastiCacheIntegrationsProtocol.ParseResponsePush(push);
-                if (_pending.TryResolveDeferred(requestId, reply))
-                {
-                    KillOnConnectionDrop(reply);
-                }
-
+                _pending.TryResolveDeferred(requestId, reply);
                 break;
-            case RespPush:
-                throw new ElastiCacheIntegrationsProtocolException("Unexpected push before RESP3 negotiation.");
             case RespSimpleString { Value: { Length: > 0 } id } when id != "OK" && _pending.TryDefer(id):
                 break;
             default:
                 _pending.ResolveHead(value);
-                KillOnConnectionDrop(value);
                 break;
-        }
-    }
-
-    /// <summary><c>MOVED</c> and <c>NOAUTH</c> mean no later command can succeed here, whoever sent the one they answer.</summary>
-    private void KillOnConnectionDrop(RespValue reply)
-    {
-        if (reply is RespError error && error.Code is ServerErrors.Moved or ServerErrors.NoAuth or ServerErrors.AuthError)
-        {
-            Kill("The cache requires a new connection.", null);
         }
     }
 
@@ -327,35 +324,12 @@ internal sealed class ElastiCacheIntegrationsConnection : IDisposable, IAsyncDis
     }
 
     /// <summary>Closes at once: pending requests fail with <see cref="ElastiCacheIntegrationsConnectionLostException"/>.</summary>
-    public void Dispose()
-    {
-        _closing = true;
-        Kill(ClosedReason, null);
-    }
+    public void Dispose() => Kill(ClosedReason, null);
 
-    /// <summary>
-    /// Stops new requests, waits up to <see cref="ElastiCacheIntegrationsClientOptions.ConfigTimeoutMs"/> for the
-    /// ones in flight, then closes and waits for the reader task.
-    /// </summary>
+    /// <summary>Closes immediately and waits for the reader to exit.</summary>
     public async ValueTask DisposeAsync()
     {
-        _closing = true;
-        using (var grace = new CancellationTokenSource(_options.ConfigTimeoutMs))
-        {
-            try
-            {
-                // A command that passed the closing check before it was set finishes registering first.
-                await _writeLock.WaitAsync(grace.Token).ConfigureAwait(false);
-                _writeLock.Release();
-                await _pending.WhenEmptyAsync().WaitAsync(grace.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // A write held the lock for all of ConfigTimeoutMs.
-            }
-        }
-
-        Kill(ClosedReason, null);
+        Dispose();
         await _readLoop.ConfigureAwait(false);
     }
 }
