@@ -313,19 +313,21 @@ public class CacheRuntimeTests
     [InlineData(true)]
     public async Task ReplacesStaleConfigAfterAFailedRefresh(bool unusableConfig)
     {
+        const int cachePolicyTimeoutSeconds = 1;
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var options = Options(server, root, cachePolicyTimeoutSeconds: 1);
+        var options = Options(server, root, cachePolicyTimeoutSeconds: cachePolicyTimeoutSeconds);
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await HandshakeAsync(server, config: """{"version":"1.0","refresh_interval":1}""");
         await using var cache = await startup;
+        var configReadyAt = Stopwatch.GetTimestamp();
 
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await WaitUntilElapsedAsync(configReadyAt, TimeSpan.FromSeconds(cachePolicyTimeoutSeconds), cancellationToken);
         if (unusableConfig)
         {
             await server.SendAsync(MockCache.Bulk("""{"version":"2.0","refresh_interval":0}"""));
-
         }
         else
         {
@@ -432,12 +434,7 @@ public class CacheRuntimeTests
         await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => send);
 
         // The timer can fire early due to millisecond rounding. The outage started before this send.
-        var remaining = TimeSpan.FromMilliseconds(attemptTimeoutMs) - Stopwatch.GetElapsedTime(sendStartedAt);
-        while (remaining > TimeSpan.Zero)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), cancellationToken);
-            remaining = TimeSpan.FromMilliseconds(attemptTimeoutMs) - Stopwatch.GetElapsedTime(sendStartedAt);
-        }
+        await WaitUntilElapsedAsync(sendStartedAt, TimeSpan.FromMilliseconds(attemptTimeoutMs), cancellationToken);
 
         var lateSend = cache.SendAsync(Request, cancellationToken);
         Assert.True(lateSend.IsCompleted);
@@ -659,6 +656,16 @@ public class CacheRuntimeTests
         Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
         await server.SendAsync(MockCache.Served("next"));
         Assert.Equal(200, (await next).StatusCode);
+    }
+
+    private static async Task WaitUntilElapsedAsync(long start, TimeSpan duration, CancellationToken cancellationToken)
+    {
+        for (var remaining = duration - Stopwatch.GetElapsedTime(start);
+             remaining > TimeSpan.Zero;
+             remaining = duration - Stopwatch.GetElapsedTime(start))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), cancellationToken);
+        }
     }
 
     private static Task<ElastiCacheIntegrationsCache> OpenAsync(MockCache server, X509Certificate2 root, CancellationToken cancellationToken) =>
