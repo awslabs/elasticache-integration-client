@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Diagnostics;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -346,13 +345,19 @@ public class CacheRuntimeTests
     }
 
     [Fact(Timeout = 15000)]
-    public async Task SendDuringReconnectWaitsForTheAttemptTimeout()
+    public async Task SendsShareTheDeadlineForAnOutage()
     {
         const int attemptTimeoutMs = 1500;
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var options = Options(server, root, reconnect: new() { ConnectAttempts = 1, AttemptTimeoutMs = attemptTimeoutMs });
+        var options = Options(server, root, reconnect: new()
+        {
+            AttemptTimeoutMs = attemptTimeoutMs,
+            BaseDelayMs = 2000,
+            MaxDelayMs = 2000,
+            Jitter = 0,
+        });
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await HandshakeAsync(server);
         await using var cache = await startup;
@@ -360,10 +365,13 @@ public class CacheRuntimeTests
         server.Drop();
         await server.AcceptAsync();
         Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
-        var started = Stopwatch.GetTimestamp();
         var send = cache.SendAsync(Request, cancellationToken);
+        Assert.False(send.IsCompleted);
         await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => send);
-        Assert.True(Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(attemptTimeoutMs * 0.9));
+
+        var lateSend = cache.SendAsync(Request, cancellationToken);
+        Assert.True(lateSend.IsCompleted);
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => lateSend);
     }
 
     [Fact(Timeout = 15000)]
@@ -397,6 +405,11 @@ public class CacheRuntimeTests
         Assert.Equal("CONFIG_INVALID", Assert.IsType<ElastiCacheIntegrationsRejectedException>(cause.InnerException).Code);
 
         await HandshakeAsync(server);
+        while (cache.CurrentConfig is null)
+        {
+            await Task.Delay(10, cancellationToken);
+        }
+
         var request = cache.SendAsync(Request, cancellationToken);
         Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
         await server.SendAsync(MockCache.Served("reconnected"));
@@ -404,23 +417,28 @@ public class CacheRuntimeTests
     }
 
     [Theory(Timeout = 15000)]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task StartupAttemptTimeoutClosesTheSocketAndHonorsRetryLimit(int connectAttempts)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupRetriesWithinTheOverallDeadline(bool stalls)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var options = Options(server, root, reconnect: new() { ConnectAttempts = connectAttempts, AttemptTimeoutMs = 1500 });
+        var options = Options(server, root, reconnect: new() { AttemptTimeoutMs = 1500 });
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
         await server.AcceptAsync();
         Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync("-ERR temporary authentication failure\r\n");
         await server.WaitForCloseAsync();
 
-        if (connectAttempts == 1)
+        if (stalls)
         {
+            await server.AcceptAsync();
+            Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
             var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
-            Assert.Equal("The cache connection attempt timed out.", error.Message);
+            Assert.Equal("Opening the cache connection timed out after 1500 ms.", error.Message);
+            Assert.IsType<ElastiCacheIntegrationsConnectionException>(error.InnerException);
+            await server.WaitForCloseAsync();
             Assert.False(server.HasPendingConnection);
             return;
         }
@@ -429,6 +447,30 @@ public class CacheRuntimeTests
         await using var cache = await startup;
         Assert.Contains("X-Amz-Credential=TEST2%2F", retryToken);
         Assert.NotNull(cache.CurrentConfig);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task StartupDeadlineIncludesRetryBackoff()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, reconnect: new()
+        {
+            AttemptTimeoutMs = 1500,
+            BaseDelayMs = 2000,
+            MaxDelayMs = 2000,
+            Jitter = 0,
+        });
+        var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new RotatingCredentials(), cancellationToken);
+        await server.AcceptAsync();
+        Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync("-ERR temporary authentication failure\r\n");
+        await server.WaitForCloseAsync();
+
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionException>(() => startup);
+        Assert.Equal("Opening the cache connection timed out after 1500 ms.", error.Message);
+        Assert.False(server.HasPendingConnection);
     }
 
     [Fact(Timeout = 15000)]

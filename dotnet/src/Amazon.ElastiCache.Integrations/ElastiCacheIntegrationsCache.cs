@@ -62,18 +62,8 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         var (snapshot, overrides) = options.Snapshot();
         try
         {
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    var connection = await ConnectAsync(snapshot, auth, overrides, cancellationToken).ConfigureAwait(false);
-                    return new ElastiCacheIntegrationsCache(snapshot, auth, overrides, connection);
-                }
-                catch (ElastiCacheIntegrationsConnectionException) when (attempt < snapshot.Reconnect.ConnectAttempts && !cancellationToken.IsCancellationRequested)
-                {
-                    await BackoffAsync(snapshot.Reconnect, attempt, cancellationToken).ConfigureAwait(false);
-                }
-            }
+            var connection = await ConnectInitiallyAsync(snapshot, auth, overrides, cancellationToken).ConfigureAwait(false);
+            return new ElastiCacheIntegrationsCache(snapshot, auth, overrides, connection);
         }
         catch
         {
@@ -84,7 +74,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
     /// <summary>Sends one request to the cache. A failed request is never replayed.</summary>
     /// <exception cref="ElastiCacheIntegrationsCacheUnavailableException">
-    /// The cache could not reconnect within <see cref="ElastiCacheIntegrationsReconnectPolicy.AttemptTimeoutMs"/>.
+    /// The outage has lasted at least <see cref="ElastiCacheIntegrationsReconnectPolicy.AttemptTimeoutMs"/>.
     /// </exception>
     public async Task<ElastiCacheIntegrationsResponse> SendAsync(
         ElastiCacheIntegrationsRequest request, CancellationToken cancellationToken = default)
@@ -92,7 +82,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         Task<ElastiCacheIntegrationsConnector>? available = null;
-        ElastiCacheIntegrationsConnector? connection;
+        ElastiCacheIntegrationsConnector connection;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -101,8 +91,8 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 throw new ElastiCacheIntegrationsRequestNotSentException($"The cache session already has {_options.MaxPending} requests in flight.");
             }
 
-            connection = _connection;
-            if (connection is not { IsOpen: true })
+            connection = _connection!;
+            if (!connection.IsOpen)
             {
                 available = _available.Task;
             }
@@ -114,7 +104,9 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             {
                 try
                 {
-                    connection = await available.WaitAsync(TimeSpan.FromMilliseconds(_options.Reconnect.AttemptTimeoutMs), cancellationToken).ConfigureAwait(false);
+                    var elapsedMs = (long)Stopwatch.GetElapsedTime(connection.ClosedAt).TotalMilliseconds;
+                    var wait = TimeSpan.FromMilliseconds(Math.Max(0, _options.Reconnect.AttemptTimeoutMs - elapsedMs));
+                    connection = await available.WaitAsync(wait, cancellationToken).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
                 {
@@ -123,7 +115,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 }
             }
 
-            return await connection!.RequestAsync(request, cancellationToken).ConfigureAwait(false);
+            return await connection.RequestAsync(request, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -131,18 +123,46 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         }
     }
 
+    private static async Task<ElastiCacheIntegrationsConnector> ConnectInitiallyAsync(ElastiCacheIntegrationsClientOptions options,
+        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(options.Reconnect.AttemptTimeoutMs);
+        Exception? lastFailure = null;
+        try
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await ConnectAsync(options, auth, overrides, deadline.Token).ConfigureAwait(false);
+                }
+                catch (ElastiCacheIntegrationsConnectionException error) when (attempt < options.Reconnect.ConnectAttempts)
+                {
+                    lastFailure = error;
+                    await BackoffAsync(options.Reconnect, attempt, deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ElastiCacheIntegrationsConnectionException(
+                $"Opening the cache connection timed out after {options.Reconnect.AttemptTimeoutMs} ms.", lastFailure);
+        }
+    }
+
     private static async Task<ElastiCacheIntegrationsConnector> ConnectAsync(ElastiCacheIntegrationsClientOptions options,
         IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
     {
-        using var deadline = new CancellationTokenSource(options.Reconnect.AttemptTimeoutMs);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
         try
         {
-            var connection = await ElastiCacheIntegrationsConnector.OpenAsync(options, auth, overrides, linked.Token).ConfigureAwait(false);
-            if (linked.IsCancellationRequested)
+            var connection = await ElastiCacheIntegrationsConnector.OpenAsync(options, auth, overrides, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
             {
                 await connection.DisposeAsync().ConfigureAwait(false);
-                linked.Token.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             return connection;
@@ -150,10 +170,6 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         catch (ElastiCacheIntegrationsException) when (cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(cancellationToken);
-        }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            throw new ElastiCacheIntegrationsConnectionException("The cache connection attempt timed out.");
         }
     }
 
@@ -193,15 +209,22 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
         {
             stop.ThrowIfCancellationRequested();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            deadline.CancelAfter(_options.Reconnect.AttemptTimeoutMs);
             try
             {
-                return await ConnectAsync(_options, _auth, _overrides, stop).ConfigureAwait(false);
+                return await ConnectAsync(_options, _auth, _overrides, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                Volatile.Write(ref _lastReconnectError, new ElastiCacheIntegrationsConnectionException("The cache connection attempt timed out."));
             }
             catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested)
             {
                 Volatile.Write(ref _lastReconnectError, error);
-                await BackoffAsync(_options.Reconnect, attempt, stop).ConfigureAwait(false);
             }
+
+            await BackoffAsync(_options.Reconnect, attempt, stop).ConfigureAwait(false);
         }
     }
 

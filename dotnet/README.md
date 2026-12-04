@@ -14,14 +14,13 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 
 | Setting | Default |
 | --- | ---: |
-| `ConnectTimeoutMs` | 1,000 ms |
+| `ConnectTimeoutMs` | 5,000 ms |
 | `CacheRequestTimeoutMs` | 5,000 ms |
 | `ReauthIntervalSeconds` | 900 s |
 | `CachePolicyTimeoutSeconds` | 3,600 s |
-| `Reconnect.ConnectAttempts` | 3 startup attempts |
 | `Reconnect.AttemptTimeoutMs` | 5,000 ms |
 
-`ConnectTimeoutMs` bounds TCP connect and the TLS handshake together. `Reconnect.AttemptTimeoutMs` bounds each full bring-up attempt and how long a request waits for a connection during reconnect. `Reconnect.ConnectAttempts` limits startup attempts, with backoff between them. After startup, reconnect retries in the background with capped exponential backoff. If the wait expires, the exception includes the last reconnect error when available. `CacheRequestTimeoutMs` bounds each command exchange, including AUTH and config refresh.
+`Reconnect.AttemptTimeoutMs` sets one deadline for startup, including retries and backoff. `Reconnect.ConnectAttempts` can cap the number of startup attempts. During an outage, requests wait only until the shared deadline measured from connection loss. Later requests fail immediately while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect keeps trying with capped exponential backoff and gets a fresh timeout for each attempt. Within a connection attempt, `ConnectTimeoutMs` bounds TCP and TLS. `CacheRequestTimeoutMs` bounds each command exchange, including AUTH and config refresh.
 
 Config refresh and reauthentication run on independent jittered schedules. A successful refresh, including a null reply, renews the config's freshness. A failed refresh keeps using the last confirmed config until the staleness window expires. Rejected reauthentication or a credential provider failure retries with backoff on the live connection.
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Buffers;
+using System.Diagnostics;
 
 namespace Amazon.ElastiCache.Integrations;
 
@@ -24,7 +25,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     private Task _readLoop = Task.CompletedTask;
     private const string ClosedReason = "The connection was closed.";
 
-    private int _dead;
+    private long _closedAt;
 
     private ElastiCacheIntegrationsConnector(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth)
     {
@@ -36,7 +37,10 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         _pending = new PendingRequests((int)Math.Min(int.MaxValue, (long)options.MaxPending + 2));
     }
 
-    public bool IsOpen => Volatile.Read(ref _dead) == 0;
+    public bool IsOpen => ClosedAt == 0;
+
+    /// <summary>Monotonic timestamp when the connection was marked dead, or zero while open.</summary>
+    internal long ClosedAt => Volatile.Read(ref _closedAt);
 
     /// <summary>Completes once the connection dies or is closed.</summary>
     public Task Closed => _closed.Task;
@@ -269,7 +273,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
                 Dispatch(await _reader.ReadAsync(_shutdown.Token).ConfigureAwait(false));
             }
         }
-        catch (Exception) when (Volatile.Read(ref _dead) != 0)
+        catch (Exception) when (!IsOpen)
         {
             // Closed on purpose; the cause is already recorded.
         }
@@ -306,7 +310,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     /// <summary>Marks the connection dead once: fails every pending request and closes the stream.</summary>
     private void Kill(string reason, Exception? cause)
     {
-        if (Interlocked.Exchange(ref _dead, 1) != 0)
+        if (Interlocked.CompareExchange(ref _closedAt, Stopwatch.GetTimestamp(), 0) != 0)
         {
             return;
         }
