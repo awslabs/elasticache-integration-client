@@ -324,6 +324,25 @@ public class CacheRuntimeTests
     }
 
     [Fact(Timeout = 15000)]
+    public async Task ScheduledConfigRefreshUsesTheReplacementConnection()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var startup = OpenAsync(server, root, cancellationToken);
+        await HandshakeAsync(server, config: """{"version":"1.0","refresh_interval":3}""");
+        await using var cache = await startup;
+
+        server.Drop();
+        await HandshakeAsync(server, config: """{"version":"1.1","refresh_interval":60}""");
+
+        // The tick scheduled at startup still fires on the replacement connection.
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        Assert.Equal("1.1", cache.CurrentConfig!.Value.GetProperty("version").GetString());
+        await server.SendAsync("_\r\n");
+    }
+
+    [Fact(Timeout = 15000)]
     public async Task NullRefreshRenewsConfigAfterAnUnusableReply()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

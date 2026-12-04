@@ -6,6 +6,8 @@ This `net8.0` library provides the AWS SDK for .NET v4 DynamoDB HTTP interceptor
 
 ## Cache runtime
 
+The .NET SDK adapter for automatic cache routing is pending. `ElastiCacheIntegrationsCache` is public so callers can use the standalone runtime directly with their own routing policy.
+
 Open an `ElastiCacheIntegrationsCache` with `ElastiCacheIntegrationsClientOptions` and an AWS SDK `AWSCredentials` provider. Supply the cache endpoint (`host:port`), cache name, and AWS region. `UserId` defaults to `default.iam-user`. Use the same credential provider and region as the origin SDK client so cache traffic runs under the intended identity.
 
 The runtime verifies the cache certificate and host name over TLS. `CaCertificates` can supply custom trusted roots and `TlsServerName` can supply the verified host name. The runtime signs a fresh IAM token on startup and reauthentication. It negotiates RESP3 and sends the configured policy overrides with `aws.config`. `CurrentConfig` exposes the latest server config. The server's refresh interval controls when the runtime checks for new config.
@@ -22,7 +24,7 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 
 `Reconnect.AttemptTimeoutMs` sets one deadline for startup, including retries and backoff. `Reconnect.ConnectAttempts` can cap the number of startup attempts. During an outage, requests wait only until the shared deadline measured from connection loss. Later requests fail immediately while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect keeps trying with capped exponential backoff and gets a fresh timeout for each attempt. Within a connection attempt, `ConnectTimeoutMs` bounds TCP and TLS. `CacheRequestTimeoutMs` bounds each command exchange, including AUTH and config refresh.
 
-Config refresh and reauthentication run on independent jittered schedules. A successful refresh, including a null reply, renews the config's freshness. A failed refresh keeps using the last confirmed config until the staleness window expires. Rejected reauthentication or a credential provider failure retries with backoff on the live connection.
+Config refresh and reauthentication run on independent jittered schedules for the lifetime of the session. Each tick uses the current connection when one is available. A successful refresh, including a null reply, renews the config's freshness. A failed refresh keeps using the last confirmed config until the staleness window expires. Rejected reauthentication or a credential provider failure retries with backoff on the live connection.
 
 The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Requests above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
 
