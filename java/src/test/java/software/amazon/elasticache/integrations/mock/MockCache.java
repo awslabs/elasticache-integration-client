@@ -5,6 +5,7 @@ package software.amazon.elasticache.integrations.mock;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsProtocolError;
@@ -51,10 +52,11 @@ public class MockCache {
             (userId, token) -> new RespSimpleString("OK".getBytes(StandardCharsets.UTF_8));
     private RespValue helloReply;
 
-    private final List<String> receivedCommands = new ArrayList<>();
-    private final List<List<RespValue>> receivedCommandFrames = new ArrayList<>();
-    private final List<ReceivedRequest> requests = new ArrayList<>();
-    private final List<AuthAttempt> authAttempts = new ArrayList<>();
+    // Thread-safe: each connection of a pooled client is served on its own server thread.
+    private final List<String> receivedCommands = new CopyOnWriteArrayList<>();
+    private final List<List<RespValue>> receivedCommandFrames = new CopyOnWriteArrayList<>();
+    private final List<ReceivedRequest> requests = new CopyOnWriteArrayList<>();
+    private final List<AuthAttempt> authAttempts = new CopyOnWriteArrayList<>();
     private boolean overridesSupplied;
 
     public void setReply(Reply reply) {
