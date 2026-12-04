@@ -361,7 +361,10 @@ public class CacheRuntimeTests
             await server.SendAsync("-CONFIG_INVALID private server detail\r\n");
             var diagnostic = await listener.Events.Reader.ReadAsync(cancellationToken);
             Assert.Equal(EventLevel.Error, diagnostic.Level);
-            Assert.Contains("CONFIG_INVALID", diagnostic.Message);
+            Assert.Equal(
+                "Config refresh failed: the cache rejected the overrides (CONFIG_INVALID). " +
+                "Keeping the last good config until the staleness window drops the connection",
+                diagnostic.Message);
             Assert.Empty(diagnostic.Payload!);
             Assert.NotNull(cache.CurrentConfig);
         }

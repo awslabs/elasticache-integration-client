@@ -14,6 +14,8 @@ internal sealed class CacheEventSource : EventSource
     {
     }
 
-    [Event(1, Level = EventLevel.Error, Message = "Config refresh rejected (CONFIG_INVALID). Keeping the last confirmed config until it expires.")]
+    [Event(1, Level = EventLevel.Error,
+        Message = "Config refresh failed: the cache rejected the overrides (CONFIG_INVALID). " +
+            "Keeping the last good config until the staleness window drops the connection")]
     public void ConfigRefreshRejected() => WriteEvent(1);
 }
