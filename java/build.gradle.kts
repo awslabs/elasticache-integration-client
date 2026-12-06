@@ -193,6 +193,17 @@ tasks.jar {
     }
 }
 
+tasks.named<Jar>("sourcesJar") {
+    from("../LICENSE") {
+        into("META-INF")
+        rename { "LICENSE" }
+    }
+    from("../NOTICE") {
+        into("META-INF")
+        rename { "NOTICE" }
+    }
+}
+
 tasks.withType<AbstractArchiveTask>().configureEach {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -280,7 +291,11 @@ val verifyJars = tasks.register("verifyJars") {
                 "META-INF/NOTICE"
             ),
             tasks.named<AbstractArchiveTask>(sourcesJarTaskName).get().archiveFile.get().asFile to
-                listOf("software/amazon/elasticache/integrations/session/ElastiCacheIntegrationsClient.java"),
+                listOf(
+                    "software/amazon/elasticache/integrations/session/ElastiCacheIntegrationsClient.java",
+                    "META-INF/LICENSE",
+                    "META-INF/NOTICE"
+                ),
             tasks.named<AbstractArchiveTask>(javadocJarTaskName).get().archiveFile.get().asFile to
                 listOf("index.html")
         )
