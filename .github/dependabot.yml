@@ -59,6 +59,5 @@ updates:
     schedule:
       interval: weekly
     groups:
-      dotnet-aws-sdk:
-        patterns: ["AWSSDK.*"]
+      dotnet-minor-and-patch:
         update-types: [minor, patch]

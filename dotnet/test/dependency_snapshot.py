@@ -50,8 +50,8 @@ def main():
 
     print(json.dumps({
         "version": 0,
-        "sha": os.environ["GITHUB_SHA"],
-        "ref": os.environ["GITHUB_REF"],
+        "sha": os.environ["SNAPSHOT_SHA"],
+        "ref": os.environ["SNAPSHOT_REF"],
         "job": {"correlator": "ci-dotnet", "id": os.environ["GITHUB_RUN_ID"]},
         "detector": {
             "name": "NuGet lockfiles",

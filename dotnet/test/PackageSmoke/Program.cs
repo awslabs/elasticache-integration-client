@@ -43,5 +43,5 @@ sealed class RejectingOrigin : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
-        => throw new InvalidOperationException("The package smoke test must not contact AWS.");
+        => throw new InvalidOperationException("The package smoke test must not contact origin.");
 }

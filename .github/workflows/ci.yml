@@ -181,9 +181,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Read resolved NuGet dependencies
+        id: nuget-snapshot
+        # A PR branch can predate the committed NuGet lockfiles.
+        if: hashFiles('dotnet/**/packages.lock.json') != ''
+        env:
+          # Dependency review compares the PR head. The checkout and snapshot
+          # must describe the same revision.
+          SNAPSHOT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SNAPSHOT_REF: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
         run: python3 dotnet/test/dependency_snapshot.py > "$RUNNER_TEMP/nuget-snapshot.json"
       - name: Submit NuGet dependency graph
+        if: steps.nuget-snapshot.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input "$RUNNER_TEMP/nuget-snapshot.json"
