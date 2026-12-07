@@ -16,9 +16,11 @@ await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBCli
 
 The client uses the supplied AWS SDK credentials for both DynamoDB and the cache. It owns the cache session and closes it on disposal.
 
-Supported reads are `GetItem`, `BatchGetItem`, `Query`, `Scan`, and `TransactGetItems`. Supported writes are `PutItem`, `UpdateItem`, `DeleteItem`, `BatchWriteItem`, and `TransactWriteItems`. The cache supplies CEL predicates that choose which supported requests to route. One predicate must match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+Supported reads are `GetItem`, `BatchGetItem`, `Query`, `Scan`, and `TransactGetItems`. Supported writes are `PutItem`, `UpdateItem`, `DeleteItem`, `BatchWriteItem`, and `TransactWriteItems`. The cache supplies CEL predicates that choose which supported requests to route. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
 
 Unsupported operations, predicate declines, requests that exceed the 16 MiB cache frame limit, and requests that reach the local in-flight limit use the original signed request on the SDK origin path. Synchronous HTTP calls also use the origin path. Failures after sending to the cache are surfaced to the SDK.
+
+During an outage, the client uses the last confirmed policy to identify requests that can go straight to the origin. Oversized requests also bypass the reconnect wait. Before sending a waiting request to the reconnected cache, the client checks the new policy.
 
 `Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
 

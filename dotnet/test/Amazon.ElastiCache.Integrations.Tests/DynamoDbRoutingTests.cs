@@ -14,6 +14,9 @@ namespace Amazon.ElastiCache.Integrations.Tests;
 public sealed class DynamoDbRoutingTests
 {
     private const string AllowAll = """{"refresh_interval":60,"predicates":[{"expr":"true"}]}""";
+    private const string CachedTableOnly = """
+        {"refresh_interval":60,"predicates":[{"expr":"has(body.TableName) && body.TableName == 'Cached'"}]}
+        """;
     private const string CachedItem = """{"Item":{"Artist":{"S":"cache"}}}""";
     private static readonly JsonElement Fixture = SharedFixtures.Load("sdk-request-cases.json");
 
@@ -102,22 +105,30 @@ public sealed class DynamoDbRoutingTests
     }
 
     [Theory(Timeout = 15000)]
-    [InlineData("predicate")]
-    [InlineData("unsupported")]
-    [InlineData("oversized")]
-    public async Task BypassReachesOriginWithSignedBody(string reason)
+    [InlineData("predicate", false)]
+    [InlineData("unsupported", false)]
+    [InlineData("oversized", false)]
+    [InlineData("predicate", true)]
+    [InlineData("oversized", true)]
+    public async Task BypassReachesOriginWithSignedBody(string reason, bool duringReconnect)
     {
-        const string tablePolicy = """
-            {"refresh_interval":60,"predicates":[{"expr":"has(body.TableName) && body.TableName == 'Cached'"}]}
-            """;
+        var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         using var origin = new Origin();
-        await using (var client = await OpenAsync(server, root, origin, reason == "predicate" ? tablePolicy : AllowAll))
+        await using (var client = await OpenAsync(server, root, origin, reason == "predicate" ? CachedTableOnly : AllowAll,
+            duringReconnect ? new() { AttemptTimeoutMs = 30000 } : null))
         {
+            if (duringReconnect)
+            {
+                await DropInFlightReadAsync(client, server, cancellationToken);
+                // Hold the config reply. The origin call must finish while reconnect is still blocked.
+                await ReadConfigRequestAsync(server);
+            }
+
             if (reason == "unsupported")
             {
-                await client.ListTablesAsync(new ListTablesRequest { Limit = 5 }, TestContext.Current.CancellationToken);
+                await client.ListTablesAsync(new ListTablesRequest { Limit = 5 }, cancellationToken);
                 Assert.Equal("DynamoDB_20120810.ListTables", origin.Target);
                 Assert.Contains("5", origin.Body);
             }
@@ -129,20 +140,45 @@ public sealed class DynamoDbRoutingTests
                 {
                     TableName = "Cached",
                     Item = new() { ["Artist"] = new(value) },
-                }, TestContext.Current.CancellationToken);
+                }, cancellationToken);
                 Assert.Equal("DynamoDB_20120810.PutItem", origin.Target);
                 Assert.InRange(origin.Body!.Length, value.Length, ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes - 1);
                 Assert.Contains(value, origin.Body);
             }
             else
             {
-                Assert.Equal("origin", (await client.GetItemAsync(Get("Uncached"), TestContext.Current.CancellationToken)).Item["Artist"].S);
+                Assert.Equal("origin", (await client.GetItemAsync(Get("Uncached"), cancellationToken)).Item["Artist"].S);
                 Assert.Contains("Uncached", origin.Body);
             }
         }
 
         Assert.Equal(1, origin.Calls);
         Assert.True(origin.Signed);
+        await server.WaitForCloseAsync();
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task ReconnectPolicyDeclineSendsWaitingRequestToOrigin()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using (var client = await OpenAsync(server, root, origin, AllowAll, new() { AttemptTimeoutMs = 30000 }))
+        {
+            await DropInFlightReadAsync(client, server, cancellationToken);
+            await ReadConfigRequestAsync(server);
+
+            var waiting = client.GetItemAsync(Get("Uncached"), cancellationToken);
+            Assert.False(waiting.IsCompleted);
+            await server.SendAsync(MockCache.Bulk(CachedTableOnly));
+
+            Assert.Equal("origin", (await waiting).Item["Artist"].S);
+        }
+
+        Assert.Equal(1, origin.Calls);
+        Assert.True(origin.Signed);
+        Assert.Contains("Uncached", origin.Body);
         await server.WaitForCloseAsync();
     }
 
@@ -229,7 +265,8 @@ public sealed class DynamoDbRoutingTests
     };
 
     private static async Task<ElastiCacheIntegrationsDynamoDBClient> OpenAsync(
-        MockCache server, X509Certificate2 root, Origin origin, string resolvedConfig)
+        MockCache server, X509Certificate2 root, Origin origin, string resolvedConfig,
+        ElastiCacheIntegrationsReconnectPolicy? reconnect = null)
     {
         var startup = ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
             new SessionAWSCredentials("test-access-key", "test-secret-key", "test-session-token"),
@@ -240,13 +277,27 @@ public sealed class DynamoDbRoutingTests
                 CacheName = "test-cache",
                 Region = "us-east-1",
                 CaCertificates = new X509Certificate2Collection(root),
+                Reconnect = reconnect ?? new(),
             }, origin, TestContext.Current.CancellationToken);
+        await ReadConfigRequestAsync(server);
+        await server.SendAsync(MockCache.Bulk(resolvedConfig));
+        return await startup;
+    }
+
+    private static async Task ReadConfigRequestAsync(MockCache server)
+    {
         await server.AcceptAsync();
         Assert.Equal("HELLO", (await server.ReadCommandAsync())[0]);
         await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
         Assert.Equal("aws.config", (await server.ReadCommandAsync())[0]);
-        await server.SendAsync(MockCache.Bulk(resolvedConfig));
-        return await startup;
+    }
+
+    private static async Task DropInFlightReadAsync(AmazonDynamoDBClient client, MockCache server, CancellationToken cancellationToken)
+    {
+        var call = client.GetItemAsync(Get("Cached"), cancellationToken);
+        Assert.Equal("service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        server.Drop();
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionLostException>(() => call);
     }
 
     private sealed class Origin : HttpMessageHandler

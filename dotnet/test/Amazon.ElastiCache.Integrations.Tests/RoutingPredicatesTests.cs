@@ -56,6 +56,15 @@ public sealed class RoutingPredicatesTests
     }
 
     [Theory]
+    [InlineData("""{"predicates":[{"expr":"type(operation)"}]}""", false)]
+    [InlineData("""{"predicates":[{"expr":"type(operation)"},{"expr":"operation == 'GetItem'"}]}""", true)]
+    public void TreatsCelResultConversionExceptionsAsNonMatches(string config, bool expected)
+    {
+        // Cel.NET's type value throws NotSupportedException when converted to IVal.
+        Assert.Equal(expected, new RoutingPredicates().Matches(Config(config), Request("GetItem", "{}")));
+    }
+
+    [Theory]
     [InlineData("""{"predicates":null}""")]
     [InlineData("""{"predicates":[{"expr":" " }]}""")]
     [InlineData("""{"predicates":[{"expr":"(( " }]}""")]

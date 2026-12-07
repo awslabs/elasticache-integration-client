@@ -143,8 +143,9 @@ internal sealed class RoutingPredicates
                     ? value
                     : arguments.GetValueOrDefault(name)) is BoolT result && result.BooleanValue();
             }
-            catch (ScriptExecutionException)
+            catch (Exception error) when (error is not OperationCanceledException)
             {
+                // Cel.NET can throw other exception types during evaluation and result conversion.
                 return false;
             }
         }
