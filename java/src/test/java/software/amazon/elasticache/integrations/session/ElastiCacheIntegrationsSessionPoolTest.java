@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -103,6 +104,52 @@ class ElastiCacheIntegrationsSessionPoolTest {
                 assertThrows(ElastiCacheIntegrationsAuthError.class, pool::open);
 
         assertSame(rejected, thrown);
+        for (FakeSession session : sessions) {
+            assertTrue(session.closeCount.get() > 0);
+        }
+        assertFalse(pool.isOpen());
+    }
+
+    @Test
+    void failedOpenWithAnErrorClosesEverySessionAndRethrowsTheError() {
+        // An Error, such as running out of native threads, must not leave a session unopened.
+        AssertionError broken = new AssertionError("opener broke");
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(1).onOpen =
+                () -> {
+                    throw broken;
+                };
+        ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+        AssertionError thrown = assertThrows(AssertionError.class, pool::open);
+
+        assertSame(broken, thrown);
+        for (FakeSession session : sessions) {
+            assertTrue(session.closeCount.get() > 0);
+        }
+        assertFalse(pool.isOpen());
+    }
+
+    @Test
+    void failureToStartAnOpenerClosesEverySessionAndRethrowsTheFailure() {
+        // Starting the third opener fails, as when the process is out of native threads. The two
+        // sessions whose openers started must not stay open.
+        OutOfMemoryError noThreads = new OutOfMemoryError("unable to create native thread");
+        AtomicInteger started = new AtomicInteger();
+        ThreadFactory failsOnThird =
+                runnable -> {
+                    if (started.incrementAndGet() == 3) {
+                        throw noThreads;
+                    }
+                    return new Thread(runnable);
+                };
+        List<FakeSession> sessions = sessions(3);
+        ElastiCacheIntegrationsSessionPool pool =
+                new ElastiCacheIntegrationsSessionPool(sessions, failsOnThird);
+
+        OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, pool::open);
+
+        assertSame(noThreads, thrown);
         for (FakeSession session : sessions) {
             assertTrue(session.closeCount.get() > 0);
         }

@@ -6,6 +6,7 @@ package software.amazon.elasticache.integrations.session;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConnectionError;
 
@@ -18,13 +19,25 @@ final class ElastiCacheIntegrationsSessionPool {
     private static final AtomicInteger THREAD_IDS = new AtomicInteger();
 
     private final List<ElastiCacheIntegrationsSession> sessions;
+    private final ThreadFactory openerThreads;
     private final AtomicInteger cursor = new AtomicInteger();
 
     ElastiCacheIntegrationsSessionPool(List<? extends ElastiCacheIntegrationsSession> sessions) {
+        this(
+                sessions,
+                opener ->
+                        new Thread(
+                                opener, "aws-elasticache-integration-client-open-" + THREAD_IDS.incrementAndGet()));
+    }
+
+    /** Package-private for testing: tests pass a factory that fails to create a thread. */
+    ElastiCacheIntegrationsSessionPool(
+            List<? extends ElastiCacheIntegrationsSession> sessions, ThreadFactory openerThreads) {
         if (sessions.isEmpty()) {
             throw new IllegalArgumentException("a session pool needs at least one session");
         }
         this.sessions = Collections.unmodifiableList(new ArrayList<>(sessions));
+        this.openerThreads = openerThreads;
     }
 
     /** A pool of one session, which behaves like that session alone. */
@@ -54,7 +67,8 @@ final class ElastiCacheIntegrationsSessionPool {
 
     /**
      * Open every session at once, so startup takes one connection timeout rather than one per
-     * session. If any session fails, close them all and throw that failure unchanged.
+     * session. If any session fails, close them all and throw that failure unchanged, including an
+     * {@link Error} such as running out of native threads.
      */
     void open() {
         if (sessions.size() == 1) {
@@ -62,23 +76,29 @@ final class ElastiCacheIntegrationsSessionPool {
             sessions.get(0).open();
             return;
         }
-        RuntimeException[] failures = new RuntimeException[sessions.size()];
+        Throwable[] failures = new Throwable[sessions.size()];
         List<Thread> openers = new ArrayList<>();
-        for (int i = 0; i < sessions.size(); i++) {
-            int index = i;
-            Thread opener =
-                    new Thread(
-                            () -> {
-                                try {
-                                    sessions.get(index).open();
-                                } catch (RuntimeException failure) {
-                                    failures[index] = failure;
-                                }
-                            },
-                            "aws-elasticache-integration-client-open-" + THREAD_IDS.incrementAndGet());
-            opener.setDaemon(true);
-            opener.start();
-            openers.add(opener);
+        // Starting a thread can fail, such as when the process is out of native threads. Then wait
+        // for the openers that did start, so the close below also closes their sessions.
+        Throwable startFailure = null;
+        try {
+            for (int i = 0; i < sessions.size(); i++) {
+                int index = i;
+                Thread opener =
+                        openerThreads.newThread(
+                                () -> {
+                                    try {
+                                        sessions.get(index).open();
+                                    } catch (Throwable failure) {
+                                        failures[index] = failure;
+                                    }
+                                });
+                opener.setDaemon(true);
+                opener.start();
+                openers.add(opener);
+            }
+        } catch (Throwable failure) {
+            startFailure = failure;
         }
         try {
             for (Thread opener : openers) {
@@ -89,27 +109,33 @@ final class ElastiCacheIntegrationsSessionPool {
             ElastiCacheIntegrationsConnectionError interrupted =
                     new ElastiCacheIntegrationsConnectionError(
                             "Interrupted while opening Cache connections", e);
-            closeAfterFailedOpen(interrupted);
-            throw interrupted;
+            closeAndThrow(interrupted);
         }
-        for (RuntimeException failure : failures) {
+        if (startFailure != null) {
+            closeAndThrow(startFailure);
+        }
+        for (Throwable failure : failures) {
             if (failure != null) {
-                closeAfterFailedOpen(failure);
-                throw failure;
+                closeAndThrow(failure);
             }
         }
     }
 
     /**
-     * Close every session after a failed open. A close failure is added to the open failure as a
-     * suppressed exception, so the caller still sees the open failure.
+     * Close every session after a failed open, then throw the open failure unchanged. A close failure
+     * is added to it as a suppressed exception, so the caller still sees the open failure.
      */
-    private void closeAfterFailedOpen(RuntimeException openFailure) {
+    private void closeAndThrow(Throwable openFailure) {
         try {
             close();
         } catch (RuntimeException closeFailure) {
             openFailure.addSuppressed(closeFailure);
         }
+        // Nothing here throws a checked exception, so a failure is unchecked or an Error.
+        if (openFailure instanceof Error) {
+            throw (Error) openFailure;
+        }
+        throw (RuntimeException) openFailure;
     }
 
     /** Whether any session is still open. */
