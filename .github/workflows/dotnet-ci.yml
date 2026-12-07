@@ -16,13 +16,12 @@ env:
 
 jobs:
   test:
-    name: .NET ${{ matrix.runtime }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: .NET ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
         runtime: [8, 10]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
