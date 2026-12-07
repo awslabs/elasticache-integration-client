@@ -117,7 +117,7 @@ it("exits with an idle TLS cache connection after receiving a deferred reply", a
   );
 }, 10_000);
 
-it("exits with idle connections at the default pool size", async () => {
+it("exits with idle connections in a pool of 32", async () => {
   const cache = new MockCache({
     tls: true,
     config: { predicates: [{ expr: "operation == 'GetItem'", vars: {} }] },
@@ -128,6 +128,7 @@ it("exits with idle connections at the default pool size", async () => {
       await connect();
       await getItem();
     `,
+    { connectionPoolSize: 32 },
   );
 }, 10_000);
 

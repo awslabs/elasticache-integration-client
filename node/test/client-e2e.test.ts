@@ -373,7 +373,7 @@ describe("public DynamoDB client", () => {
   });
 
   it.each([
-    [undefined, 32],
+    [undefined, 1],
     [1, 1],
     [5, 5],
   ])("with connectionPoolSize %s opens %s connections to the cache", async (size, connections) => {
