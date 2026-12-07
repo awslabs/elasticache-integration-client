@@ -37,10 +37,14 @@ Both `Dispose()` and `DisposeAsync()` close the connection immediately and fail 
 Run from this directory.
 
 ```sh
-dotnet restore
-dotnet format --verify-no-changes
-dotnet build -warnaserror
-dotnet test
+dotnet restore --locked-mode
+dotnet format --verify-no-changes --no-restore
+dotnet build -c Release -warnaserror --no-restore
+dotnet test -c Release --no-build --no-restore
+dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment' -p:CollectCoverage=true
+python3 test/verify_package.py
 ```
 
-Runtime tests use a loopback TLS server and synthetic AWS credentials. Protocol alignment tests use `shared/protocol-vectors.json`, including the authenticated handshake.
+CI runs the unit suite on .NET 8 and .NET 10 across Linux, Windows and macOS. Runtime tests use a loopback TLS server and synthetic AWS credentials. The coverage gate requires 95% line and 90% branch coverage for the library. The separate alignment job runs the conformance tests against `shared/protocol-vectors.json`, including the authenticated handshake.
+
+NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.

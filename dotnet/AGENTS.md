@@ -13,15 +13,10 @@
 
 ## Validation
 
-Run from this directory.
-
-- `dotnet restore`
-- `dotnet format --verify-no-changes`
-- `dotnet build -warnaserror`
-- `dotnet test`
-
-GitHub Actions runs the client and alignment suites separately for changes to
-`dotnet/`, the shared fixtures, or their CI workflows.
+Run the [validation commands](README.md#validation) from this directory.
+Update the committed NuGet lockfiles when changing dependencies. GitHub
+Actions runs unit and alignment tests separately for changes to `dotnet/`,
+the shared fixtures, or their CI workflows.
 
 ## Engineering rules
 
