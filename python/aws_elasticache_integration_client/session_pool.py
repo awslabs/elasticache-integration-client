@@ -110,11 +110,14 @@ class ElastiCacheIntegrationsSessionPool:
         size = len(self._sessions)
         with self._cursor_lock:
             start = self._cursor % size
-            self._cursor += 1
-        for offset in range(size):
-            candidate = self._sessions[(start + offset) % size]
-            if candidate.is_connection_healthy:
-                return candidate
+            for offset in range(size):
+                index = (start + offset) % size
+                if self._sessions[index].is_connection_healthy:
+                    # Continue after the session picked, so the one after a down session does
+                    # not get its turn too.
+                    self._cursor = index + 1
+                    return self._sessions[index]
+            self._cursor = start + 1
         return self._sessions[start]
 
     @property

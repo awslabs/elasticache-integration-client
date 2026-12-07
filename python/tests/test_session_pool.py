@@ -72,6 +72,14 @@ def test_unhealthy_session_is_skipped_while_another_is_healthy():
     assert all(pool.next() is not sessions[1] for _ in range(30))
 
 
+def test_picks_alternate_between_healthy_sessions_when_one_is_down():
+    sessions = _sessions(3)
+    sessions[1].is_connection_healthy = False
+    pool = ElastiCacheIntegrationsSessionPool(sessions)
+
+    assert [pool.next() for _ in range(4)] == [sessions[0], sessions[2], sessions[0], sessions[2]]
+
+
 def test_when_no_session_is_healthy_requests_still_reach_a_session():
     sessions = _sessions(3)
     for session in sessions:
