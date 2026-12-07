@@ -142,6 +142,30 @@ def test_failed_open_closes_every_session_and_raises_the_failure_unchanged():
     assert all(session.close_count > 0 for session in sessions[:2])
 
 
+def test_failure_to_start_an_opener_closes_every_session_and_raises_the_failure(monkeypatch):
+    # Starting the third opener fails, as when the process is out of threads. The two sessions
+    # whose openers started must not stay open.
+    no_threads = RuntimeError("can't start new thread")
+    started = 0
+    real_start = threading.Thread.start
+
+    def start(thread):
+        nonlocal started
+        started += 1
+        if started == 3:
+            raise no_threads
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    sessions = _sessions(3)
+
+    with pytest.raises(RuntimeError) as raised:
+        ElastiCacheIntegrationsSessionPool.open(_factories(sessions))
+
+    assert raised.value is no_threads
+    assert all(session.close_count > 0 for session in sessions[:2])
+
+
 def test_close_closes_every_session_and_is_idempotent():
     sessions = _sessions(3)
     pool = ElastiCacheIntegrationsSessionPool(sessions)
