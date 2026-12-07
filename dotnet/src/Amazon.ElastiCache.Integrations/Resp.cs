@@ -138,7 +138,7 @@ internal static class RespEncoder
     /// Every argument is checked before the first byte is written, so a bad one leaves the writer untouched.
     /// </summary>
     /// <exception cref="ArgumentException">No arguments, or text that is not valid UTF-16 (<see cref="EncoderFallbackException"/>).</exception>
-    public static void WriteCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args)
+    public static void WriteCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args, int? maxFrameBytes = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
         if (args.IsEmpty)
@@ -147,20 +147,37 @@ internal static class RespEncoder
         }
 
         var counts = args.Length <= 16 ? stackalloc int[args.Length] : new int[args.Length];
-        long size = MaxHeaderLength;
+        long frameBytes = 3 + DigitCount(args.Length);
         for (var i = 0; i < args.Length; i++)
         {
             counts[i] = args[i].ByteCount;
-            size += MaxHeaderLength + (long)counts[i] + 2;
+            frameBytes += 5 + DigitCount(counts[i]) + (long)counts[i];
         }
 
-        // One buffer for the whole frame, instead of growing it while writing a large body.
-        _ = writer.GetSpan((int)Math.Min(size, Array.MaxLength));
+        if (maxFrameBytes is { } limit && frameBytes > limit)
+        {
+            throw new ElastiCacheIntegrationsRequestNotSentException($"The request exceeds the {limit}-byte cache frame limit.");
+        }
+
+        // Reserve room for the frame and the scratch space WriteHeader asks for.
+        _ = writer.GetSpan((int)Math.Min(frameBytes + MaxHeaderLength, Array.MaxLength));
         WriteHeader(writer, (byte)'*', args.Length);
         for (var i = 0; i < args.Length; i++)
         {
             args[i].WriteBulk(writer, counts[i]);
         }
+    }
+
+    private static int DigitCount(int value)
+    {
+        var digits = 1;
+        while (value >= 10)
+        {
+            value /= 10;
+            digits++;
+        }
+
+        return digits;
     }
 
     internal static void WriteHeader(IBufferWriter<byte> writer, byte prefix, long length)

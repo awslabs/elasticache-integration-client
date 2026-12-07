@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json;
 using Amazon.Runtime;
@@ -13,6 +14,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private readonly ElastiCacheIntegrationsClientOptions _options;
     private readonly IamAuthTokenProvider _auth;
     private readonly byte[] _overrides;
+    private readonly Action<ResolvedConfig>? _validateConfig;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _admission;
@@ -28,11 +30,12 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private bool _disposed;
 
     private ElastiCacheIntegrationsCache(ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
-        byte[] overrides, ElastiCacheIntegrationsConnector connection)
+        byte[] overrides, ElastiCacheIntegrationsConnector connection, Action<ResolvedConfig>? validateConfig)
     {
         _options = options;
         _auth = auth;
         _overrides = overrides;
+        _validateConfig = validateConfig;
         _connection = connection;
         ConfirmConfig(connection);
         _admission = new SemaphoreSlim(options.MaxPending, options.MaxPending);
@@ -60,8 +63,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     /// <param name="options">Cache endpoint, identity and session settings.</param>
     /// <param name="credentials">AWS credential provider. Use the same provider as the origin SDK client.</param>
     /// <param name="cancellationToken">Cancels startup.</param>
-    public static async Task<ElastiCacheIntegrationsCache> OpenAsync(
-        ElastiCacheIntegrationsClientOptions options, AWSCredentials credentials, CancellationToken cancellationToken = default)
+    public static Task<ElastiCacheIntegrationsCache> OpenAsync(
+        ElastiCacheIntegrationsClientOptions options, AWSCredentials credentials, CancellationToken cancellationToken = default) =>
+        OpenAsync(options, credentials, cancellationToken, validateConfig: null);
+
+    internal static async Task<ElastiCacheIntegrationsCache> OpenAsync(
+        ElastiCacheIntegrationsClientOptions options, AWSCredentials credentials, CancellationToken cancellationToken,
+        Action<ResolvedConfig>? validateConfig)
     {
         OptionsValidator.Validate(options);
         OptionsValidator.ValidateRuntime(options);
@@ -72,8 +80,8 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         var (snapshot, overrides) = options.Snapshot();
         try
         {
-            var connection = await ConnectInitiallyAsync(snapshot, auth, overrides, cancellationToken).ConfigureAwait(false);
-            return new ElastiCacheIntegrationsCache(snapshot, auth, overrides, connection);
+            var connection = await ConnectInitiallyAsync(snapshot, auth, overrides, cancellationToken, validateConfig).ConfigureAwait(false);
+            return new ElastiCacheIntegrationsCache(snapshot, auth, overrides, connection, validateConfig);
         }
         catch
         {
@@ -87,12 +95,29 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     /// The outage has lasted at least <see cref="ElastiCacheIntegrationsReconnectPolicy.AttemptTimeoutMs"/>.
     /// </exception>
     public async Task<ElastiCacheIntegrationsResponse> SendAsync(
-        ElastiCacheIntegrationsRequest request, CancellationToken cancellationToken = default)
+        ElastiCacheIntegrationsRequest request, CancellationToken cancellationToken = default) =>
+        (await TrySendAsync(request, shouldSend: null, cancellationToken).ConfigureAwait(false))!;
+
+    internal async Task<ElastiCacheIntegrationsResponse?> TrySendAsync(
+        ElastiCacheIntegrationsRequest request, Func<ResolvedConfig, bool>? shouldSend, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
         Task<ElastiCacheIntegrationsConnector>? available = null;
         ElastiCacheIntegrationsConnector connection;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            connection = _connection!;
+        }
+
+        // Evaluate against the last confirmed policy even during an outage.
+        var config = connection.Config!;
+        if (shouldSend is not null && !shouldSend(config))
+        {
+            return null;
+        }
+
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -110,6 +135,9 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
         try
         {
+            // Reject an oversized request before waiting for a reconnect.
+            var frame = new ArrayBufferWriter<byte>();
+            ElastiCacheIntegrationsProtocol.WriteRequest(frame, request, ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes);
             if (available is not null)
             {
                 try
@@ -125,7 +153,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 }
             }
 
-            return await connection.RequestAsync(request, cancellationToken).ConfigureAwait(false);
+            var selectedConfig = connection.Config!;
+            if (shouldSend is not null && selectedConfig != config && !shouldSend(selectedConfig))
+            {
+                return null;
+            }
+
+            return await connection.RequestAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -134,7 +168,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     }
 
     private static async Task<ElastiCacheIntegrationsConnector> ConnectInitiallyAsync(ElastiCacheIntegrationsClientOptions options,
-        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
+        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken, Action<ResolvedConfig>? validateConfig)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(options.Reconnect.AttemptTimeoutMs);
@@ -146,7 +180,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 deadline.Token.ThrowIfCancellationRequested();
                 try
                 {
-                    return await ConnectAsync(options, auth, overrides, deadline.Token).ConfigureAwait(false);
+                    return await ConnectAsync(options, auth, overrides, deadline.Token, validateConfig).ConfigureAwait(false);
                 }
                 catch (ElastiCacheIntegrationsConnectionException error)
                 {
@@ -164,11 +198,11 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     }
 
     private static async Task<ElastiCacheIntegrationsConnector> ConnectAsync(ElastiCacheIntegrationsClientOptions options,
-        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
+        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken, Action<ResolvedConfig>? validateConfig)
     {
         try
         {
-            var connection = await ElastiCacheIntegrationsConnector.OpenAsync(options, auth, overrides, cancellationToken).ConfigureAwait(false);
+            var connection = await ElastiCacheIntegrationsConnector.OpenAsync(options, auth, overrides, cancellationToken, validateConfig).ConfigureAwait(false);
             if (cancellationToken.IsCancellationRequested)
             {
                 await connection.DisposeAsync().ConfigureAwait(false);
@@ -224,7 +258,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             deadline.CancelAfter(_options.Reconnect.AttemptTimeoutMs);
             try
             {
-                return await ConnectAsync(_options, _auth, _overrides, deadline.Token).ConfigureAwait(false);
+                return await ConnectAsync(_options, _auth, _overrides, deadline.Token, _validateConfig).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
             {

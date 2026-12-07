@@ -84,12 +84,21 @@ public sealed class ElastiCacheIntegrationsConnectionLostException : ElastiCache
     }
 }
 
-/// <summary>The request was not sent because the in-flight request limit was reached.</summary>
+/// <summary>The request exceeded a local limit before it was sent to the cache.</summary>
 public sealed class ElastiCacheIntegrationsRequestNotSentException : ElastiCacheIntegrationsException
 {
     /// <summary>Creates the exception with a message and an optional cause.</summary>
     public ElastiCacheIntegrationsRequestNotSentException(string message, Exception? innerException = null)
         : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>The routing predicates in the cache configuration cannot be compiled.</summary>
+public sealed class ElastiCacheIntegrationsConfigUnevaluableException : ElastiCacheIntegrationsException
+{
+    internal ElastiCacheIntegrationsConfigUnevaluableException(string message, Exception? cause = null)
+        : base(message, cause)
     {
     }
 }

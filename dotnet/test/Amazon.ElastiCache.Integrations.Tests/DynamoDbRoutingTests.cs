@@ -1,0 +1,279 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
+using Amazon.Runtime;
+
+namespace Amazon.ElastiCache.Integrations.Tests;
+
+public sealed class DynamoDbRoutingTests
+{
+    private const string AllowAll = """{"refresh_interval":60,"predicates":[{"expr":"true"}]}""";
+    private const string CachedItem = """{"Item":{"Artist":{"S":"cache"}}}""";
+    private static readonly JsonElement Fixture = SharedFixtures.Load("sdk-request-cases.json");
+
+    public static TheoryData<string> Cases => SharedFixtures.Names(Fixture, "cases");
+
+    [Theory(Timeout = 15000)]
+    [Trait("Category", "alignment")]
+    [MemberData(nameof(Cases))]
+    public async Task SdkRequestMatchesSharedCase(string name)
+    {
+        var entry = SharedFixtures.Find(Fixture, "cases", name);
+        Assert.Equal("dynamodb", entry.GetProperty("service").GetString());
+        var parameters = entry.GetProperty("params");
+        var expected = entry.GetProperty("expected");
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin, Fixture.GetProperty("config").GetRawText());
+
+        var operation = entry.GetProperty("operation").GetString()!;
+        Task<AmazonWebServiceResponse> call = operation switch
+        {
+            "GetItem" => Send(client.GetItemAsync(Parse<GetItemRequest>(parameters), TestContext.Current.CancellationToken)),
+            "Query" => Send(client.QueryAsync(Parse<QueryRequest>(parameters), TestContext.Current.CancellationToken)),
+            "BatchGetItem" => Send(client.BatchGetItemAsync(Parse<BatchGetItemRequest>(parameters), TestContext.Current.CancellationToken)),
+            "PutItem" => Send(client.PutItemAsync(Parse<PutItemRequest>(parameters), TestContext.Current.CancellationToken)),
+            _ => throw new InvalidOperationException($"Unknown fixture operation {operation}."),
+        };
+        var frame = await server.ReadCommandAsync();
+        await server.SendAsync(MockCache.Served(operation == "GetItem" ? CachedItem : "{}"));
+        var response = await call;
+        Assert.Equal(HttpStatusCode.OK, response.HttpStatusCode);
+        Assert.Equal(0, origin.Calls);
+
+        Assert.Equal("aws.request", frame[0]);
+        Assert.Equal(expected.GetProperty("method").GetString(), frame[1]);
+        Assert.Equal(expected.GetProperty("url").GetString(), frame[2]);
+        using var actualBody = JsonDocument.Parse(frame[4]);
+        Assert.True(SharedFixtures.JsonEquals(parameters, actualBody.RootElement), frame[4]);
+        Assert.Equal(expected.GetProperty("metadata").GetString(), frame[5]);
+
+        var headers = frame[3].Split('\n').Select(line => line.Split(':', 2))
+            .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal);
+        foreach (var excluded in Fixture.GetProperty("excluded_headers").EnumerateArray())
+        {
+            Assert.DoesNotContain(excluded.GetString()!, headers.Keys);
+        }
+
+        var expectedHeaders = expected.GetProperty("headers");
+        // AWSSDK.DynamoDBv2 sends the API version as an additional header.
+        Assert.Equal(expectedHeaders.EnumerateObject().Select(header => header.Name).Append("x-amz-api-version")
+            .Order(StringComparer.Ordinal), headers.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("2012-08-10", headers["x-amz-api-version"]);
+        foreach (var header in expectedHeaders.EnumerateObject())
+        {
+            if (header.Value.ValueKind != JsonValueKind.Null)
+            {
+                Assert.Equal(header.Value.GetString(), headers[header.Name]);
+            }
+        }
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task ServesAHitAndADeferredMissThroughTheSdk()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin, AllowAll);
+        var miss = client.GetItemAsync(Get("Missing"), TestContext.Current.CancellationToken);
+        Assert.Equal("service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        await server.SendAsync("+miss\r\n");
+
+        var hit = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
+        Assert.Equal("service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        var headers = MockCache.Bulk("content-type:application/x-amz-json-1.0\nx-amzn-requestid:from-cache");
+        await server.SendAsync($"*3\r\n:200\r\n{headers}{MockCache.Bulk(CachedItem)}");
+        var hitResponse = await hit;
+        Assert.Equal("cache", hitResponse.Item["Artist"].S);
+        Assert.Equal("from-cache", hitResponse.ResponseMetadata.RequestId);
+        Assert.False(miss.IsCompleted);
+
+        await server.SendAsync(MockCache.Push("miss", MockCache.Served("{}")));
+        Assert.Empty((await miss).Item ?? []);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData("predicate")]
+    [InlineData("unsupported")]
+    [InlineData("oversized")]
+    public async Task BypassReachesOriginWithSignedBody(string reason)
+    {
+        const string tablePolicy = """
+            {"refresh_interval":60,"predicates":[{"expr":"has(body.TableName) && body.TableName == 'Cached'"}]}
+            """;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using (var client = await OpenAsync(server, root, origin, reason == "predicate" ? tablePolicy : AllowAll))
+        {
+            if (reason == "unsupported")
+            {
+                await client.ListTablesAsync(new ListTablesRequest { Limit = 5 }, TestContext.Current.CancellationToken);
+                Assert.Equal("DynamoDB_20120810.ListTables", origin.Target);
+                Assert.Contains("5", origin.Body);
+            }
+            else if (reason == "oversized")
+            {
+                // The body fits by itself. Adding the RESP metadata and headers crosses the frame limit.
+                var value = new string('x', ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes - 128);
+                await client.PutItemAsync(new PutItemRequest
+                {
+                    TableName = "Cached",
+                    Item = new() { ["Artist"] = new(value) },
+                }, TestContext.Current.CancellationToken);
+                Assert.Equal("DynamoDB_20120810.PutItem", origin.Target);
+                Assert.InRange(origin.Body!.Length, value.Length, ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes - 1);
+                Assert.Contains(value, origin.Body);
+            }
+            else
+            {
+                Assert.Equal("origin", (await client.GetItemAsync(Get("Uncached"), TestContext.Current.CancellationToken)).Item["Artist"].S);
+                Assert.Contains("Uncached", origin.Body);
+            }
+        }
+
+        Assert.Equal(1, origin.Calls);
+        Assert.True(origin.Signed);
+        await server.WaitForCloseAsync();
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task AmbiguousWriteFailureDoesNotFallBackToOrigin()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin, AllowAll);
+        var call = client.PutItemAsync(new PutItemRequest { TableName = "Cached", Item = Get("Cached").Key }, TestContext.Current.CancellationToken);
+        Assert.Equal("service=dynamodb&op=PutItem", (await server.ReadCommandAsync())[5]);
+        server.Drop();
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsConnectionLostException>(() => call);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task DeliversDeferredServiceErrorToTheSdk()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin, AllowAll);
+        var call = client.PutItemAsync(new PutItemRequest { TableName = "Cached", Item = Get("Cached").Key },
+            TestContext.Current.CancellationToken);
+        Assert.Equal("service=dynamodb&op=PutItem", (await server.ReadCommandAsync())[5]);
+        await server.SendAsync("+write\r\n");
+        await server.SendAsync(MockCache.Push("write", MockCache.Served(
+            """{"__type":"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException","message":"condition failed"}""", 400)));
+        var failure = await Assert.ThrowsAsync<ConditionalCheckFailedException>(() => call);
+        Assert.Equal(HttpStatusCode.BadRequest, failure.StatusCode);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task RejectsAnUnevaluableConfigBeforeUsingAnyPredicate()
+    {
+        const string invalid = """
+            {"refresh_interval":60,"predicates":[{"expr":"true"},{"expr":"unknown_variable == 1"}]}
+            """;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigUnevaluableException>(() => OpenAsync(server, root, origin, invalid).WaitAsync(TestContext.Current.CancellationToken));
+        await server.WaitForCloseAsync();
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task ConfigRefreshPublishesOnlyCompiledPredicates()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin,
+            """{"refresh_interval":1,"predicates":[{"expr":"true"}]}""");
+
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync(MockCache.Bulk(
+            """{"refresh_interval":1,"predicates":[{"expr":"false"},{"expr":"undeclared"}]}"""));
+
+        // Seeing the second refresh means the runtime finished processing the invalid reply.
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        var cached = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Bulk("""{"refresh_interval":1,"predicates":[{"expr":"false"}]}"""));
+        await server.SendAsync(MockCache.Served(CachedItem));
+        Assert.Equal("cache", (await cached).Item["Artist"].S);
+
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("_\r\n");
+        Assert.Equal("origin", (await client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken)).Item["Artist"].S);
+        Assert.Equal(1, origin.Calls);
+    }
+
+    private static T Parse<T>(JsonElement parameters) => parameters.Deserialize<T>()!;
+
+    private static async Task<AmazonWebServiceResponse> Send<T>(Task<T> call) where T : AmazonWebServiceResponse => await call;
+
+    private static GetItemRequest Get(string table) => new()
+    {
+        TableName = table,
+        Key = new() { ["Artist"] = new("Acme") },
+    };
+
+    private static async Task<ElastiCacheIntegrationsDynamoDBClient> OpenAsync(
+        MockCache server, X509Certificate2 root, Origin origin, string resolvedConfig)
+    {
+        var startup = ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+            new SessionAWSCredentials("test-access-key", "test-secret-key", "test-session-token"),
+            new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = 0 },
+            new ElastiCacheIntegrationsClientOptions
+            {
+                Endpoint = server.Endpoint,
+                CacheName = "test-cache",
+                Region = "us-east-1",
+                CaCertificates = new X509Certificate2Collection(root),
+            }, origin, TestContext.Current.CancellationToken);
+        await server.AcceptAsync();
+        Assert.Equal("HELLO", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
+        Assert.Equal("aws.config", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Bulk(resolvedConfig));
+        return await startup;
+    }
+
+    private sealed class Origin : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        public string? Target { get; private set; }
+        public bool Signed { get; private set; }
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            Target = request.Headers.GetValues("x-amz-target").Single();
+            Signed = request.Headers.Contains("Authorization") && request.Headers.Contains("x-amz-date")
+                && request.Headers.Contains("x-amz-security-token");
+            Body = await request.Content!.ReadAsStringAsync(cancellationToken);
+            var body = Target switch
+            {
+                "DynamoDB_20120810.GetItem" => """{"Item":{"Artist":{"S":"origin"}}}""",
+                "DynamoDB_20120810.ListTables" => """{"TableNames":["Origin"]}""",
+                _ => "{}",
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/x-amz-json-1.0"),
+                RequestMessage = request,
+            };
+        }
+    }
+}

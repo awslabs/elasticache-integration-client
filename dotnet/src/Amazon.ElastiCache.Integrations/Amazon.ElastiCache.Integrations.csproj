@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="AWSSDK.Core" />
     <PackageReference Include="AWSSDK.DynamoDBv2" />
+    <PackageReference Include="Cel.NET" />
   </ItemGroup>
 
 </Project>

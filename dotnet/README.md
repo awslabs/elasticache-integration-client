@@ -1,12 +1,30 @@
 # ElastiCache Integrations for .NET
 
-This `net8.0` library provides the AWS SDK for .NET v4 DynamoDB HTTP interceptor seam and a standalone cache runtime. The interceptor still preserves the original signed SDK request when it declines interception. Synchronous HTTP calls follow the SDK origin path.
+This `net8.0` library routes eligible AWS SDK for .NET v4 DynamoDB requests through ElastiCache Integrations.
 
-`Install` and `Attach` accept the AWS SDK's `ClientConfig` base type. DynamoDB is the service covered by the SDK tests. `CreateDynamoDBClient` provides a DynamoDB client that owns its integration handle.
+```csharp
+await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+    credentials,
+    new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 },
+    new ElastiCacheIntegrationsClientOptions
+    {
+        Endpoint = "my-cache-abc123.serverless.use1.cache.amazonaws.com:6379",
+        CacheName = "my-cache",
+        Region = "us-east-1",
+    });
+```
+
+The client uses the supplied AWS SDK credentials for both DynamoDB and the cache. It owns the cache session and closes it on disposal.
+
+Supported reads are `GetItem`, `BatchGetItem`, `Query`, `Scan`, and `TransactGetItems`. Supported writes are `PutItem`, `UpdateItem`, `DeleteItem`, `BatchWriteItem`, and `TransactWriteItems`. The cache supplies CEL predicates that choose which supported requests to route. One predicate must match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+
+Unsupported operations, predicate declines, requests that exceed the 16 MiB cache frame limit, and requests that reach the local in-flight limit use the original signed request on the SDK origin path. Synchronous HTTP calls also use the origin path. Failures after sending to the cache are surfaced to the SDK.
+
+`Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
 
 ## Cache runtime
 
-The .NET SDK adapter for automatic cache routing is pending. `ElastiCacheIntegrationsCache` is public so callers can use the standalone runtime directly with their own routing policy.
+`ElastiCacheIntegrationsCache` is public so callers can use the standalone runtime directly with their own routing policy.
 
 Open an `ElastiCacheIntegrationsCache` with `ElastiCacheIntegrationsClientOptions` and an AWS SDK `AWSCredentials` provider. Supply the cache endpoint (`host:port`), cache name, and AWS region. `UserId` defaults to `default.iam-user`. Use the same credential provider and region as the origin SDK client so cache traffic runs under the intended identity.
 
@@ -43,4 +61,4 @@ dotnet build -warnaserror
 dotnet test
 ```
 
-Runtime tests use a loopback TLS server and synthetic AWS credentials. Protocol alignment tests use `shared/protocol-vectors.json`, including the authenticated handshake.
+Runtime and SDK routing tests use a loopback TLS server and synthetic AWS credentials. Alignment tests use `shared/protocol-vectors.json` and `shared/sdk-request-cases.json`.

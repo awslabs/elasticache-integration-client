@@ -1,5 +1,9 @@
 The Integration Client for ElastiCache includes the following third-party software.
 The Java client includes the Gradle Wrapper, and its generated API documentation includes jQuery and jQuery UI.
+The .NET client uses Cel.NET, licensed under Apache License 2.0.
+
+** Cel.NET 2.3.1 - https://github.com/rayokota/cel.net
+Copyright © 2022 Robert Yokota.
 
 ** Gradle Wrapper 9.9.1 - https://github.com/gradle/gradle
 Copyright © 2015 the original authors.
