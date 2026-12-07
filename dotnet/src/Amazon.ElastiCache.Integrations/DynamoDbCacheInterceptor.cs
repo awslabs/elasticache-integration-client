@@ -10,12 +10,6 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
 {
     private const string TargetPrefix = "DynamoDB_20120810.";
 
-    private static readonly HashSet<string> SupportedOperations = new(StringComparer.Ordinal)
-    {
-        "GetItem", "BatchGetItem", "Query", "Scan", "TransactGetItems",
-        "PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "TransactWriteItems",
-    };
-
     public async ValueTask<HttpResponseMessage?> InterceptAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -90,7 +84,7 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
         }
 
         var operation = target[TargetPrefix.Length..];
-        return SupportedOperations.Contains(operation) ? operation : null;
+        return operation.Length == 0 ? null : operation;
     }
 
     private static HttpResponseMessage ToHttpResponse(ElastiCacheIntegrationsResponse cached, HttpRequestMessage request)

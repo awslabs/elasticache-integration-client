@@ -16,11 +16,17 @@ await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBCli
 
 The client uses the supplied AWS SDK credentials for both DynamoDB and the cache. It owns the cache session and closes it on disposal.
 
-Supported reads are `GetItem`, `BatchGetItem`, `Query`, `Scan`, and `TransactGetItems`. Supported writes are `PutItem`, `UpdateItem`, `DeleteItem`, `BatchWriteItem`, and `TransactWriteItems`. The cache supplies CEL predicates that choose which supported requests to route. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
 
-Unsupported operations, predicate declines, requests that exceed the 16 MiB cache frame limit, and requests that reach the local in-flight limit use the original signed request on the SDK origin path. Synchronous HTTP calls also use the origin path. Failures after sending to the cache are surfaced to the SDK.
+Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit use the original signed request on the SDK origin path. Direct synchronous HTTP calls also use the origin path. If cache capacity is exhausted, an eligible request waits for a slot and reserves a quarter of `CacheRequestTimeoutMs` for the reply. A capacity timeout uses the origin path unless `Reconnect.FallbackDurationSeconds` is `0`.
 
-During an outage, the client uses the last confirmed policy to identify requests that can go straight to the origin. Oversized requests also bypass the reconnect wait. Before sending a waiting request to the reconnected cache, the client checks the new policy.
+### Reconnection and fallback
+
+During an outage, the client uses the last confirmed policy to identify requests that can go straight to the origin. Oversized requests also bypass the reconnect wait. Eligible requests wait until `Reconnect.AttemptTimeoutMs` has elapsed since the connection dropped. If the cache reconnects in time, the client checks the new policy before sending.
+
+If the wait expires, `Reconnect.FallbackDurationSeconds` determines how long eligible requests can go directly to DynamoDB. `null` (the default) allows fallback for the rest of the outage, a positive value allows that many seconds after the reconnect deadline, and `0` disables fallback for cache failures. A write sent directly to DynamoDB during fallback can leave cached data stale until its TTL expires.
+
+An `AUTH_ERROR` reply causes immediate reconnect and allows the rejected request to use the origin within the fallback policy. A timeout, connection loss in flight, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection is surfaced as an SDK-retryable transport error. The adapter never directly replays an ambiguous request to DynamoDB. The SDK owns any retry.
 
 `Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
 
@@ -42,11 +48,11 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 | `CachePolicyTimeoutSeconds` | 3,600 s |
 | `Reconnect.AttemptTimeoutMs` | 5,000 ms |
 
-`Reconnect.AttemptTimeoutMs` sets one deadline for startup, including IAM token generation, `HELLO 3 AUTH`, initial `aws.config`, retries of connection failures, and backoff. During an outage, requests wait only until the shared deadline measured from connection loss. Later requests fail immediately while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect gets a fresh deadline for each attempt and keeps trying with exponential backoff, capped before applying jitter. Within a connection attempt, `ConnectTimeoutMs` also bounds TCP and TLS. Once connected, `CacheRequestTimeoutMs` bounds cache requests, reauthentication, and config refresh.
+`Reconnect.AttemptTimeoutMs` sets one deadline for startup, including IAM token generation, `HELLO 3 AUTH`, initial `aws.config`, retries of connection failures, and backoff. During an outage, standalone `SendAsync` calls wait until the shared deadline measured from connection loss and then fail while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect gets a fresh deadline for each attempt and keeps trying with exponential backoff, capped before applying jitter. Within a connection attempt, `ConnectTimeoutMs` also bounds TCP and TLS. Once connected, `CacheRequestTimeoutMs` bounds cache requests, reauthentication, and config refresh.
 
 Config refresh and reauthentication run on independent jittered schedules for the lifetime of the session. Each tick uses the current connection when one is available. A successful refresh, including a null reply, renews the config's freshness. A failed refresh keeps using the last confirmed config until the staleness window expires. Each `CONFIG_INVALID` refresh emits the `ConfigRefreshRejected` error event from the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Rejected reauthentication or a credential provider failure retries with backoff on the live connection.
 
-The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Requests above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
+The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Standalone `SendAsync` calls above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
 
 The SDK interceptor seam lets callers supply their own routing policy. `ElastiCacheIntegrationsCacheUnavailableException` derives from `HttpRequestException`, so the AWS SDK can retry it according to its configured policy. If retries are exhausted, the SDK propagates the named cache exception. An interceptor can decline the request to send the original signed request to the origin.
 

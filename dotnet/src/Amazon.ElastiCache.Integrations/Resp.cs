@@ -147,17 +147,7 @@ internal static class RespEncoder
         }
 
         var counts = args.Length <= 16 ? stackalloc int[args.Length] : new int[args.Length];
-        long frameBytes = 3 + DigitCount(args.Length);
-        for (var i = 0; i < args.Length; i++)
-        {
-            counts[i] = args[i].ByteCount;
-            frameBytes += 5 + DigitCount(counts[i]) + (long)counts[i];
-        }
-
-        if (maxFrameBytes is { } limit && frameBytes > limit)
-        {
-            throw new ElastiCacheIntegrationsRequestNotSentException($"The request exceeds the {limit}-byte cache frame limit.");
-        }
+        var frameBytes = CheckCommandSize(args, maxFrameBytes, counts);
 
         // Reserve room for the frame and the scratch space WriteHeader asks for.
         _ = writer.GetSpan((int)Math.Min(frameBytes + MaxHeaderLength, Array.MaxLength));
@@ -166,6 +156,28 @@ internal static class RespEncoder
         {
             args[i].WriteBulk(writer, counts[i]);
         }
+    }
+
+    internal static long CheckCommandSize(ReadOnlySpan<RespArg> args, int? maxFrameBytes, Span<int> counts = default)
+    {
+        long frameBytes = 3 + DigitCount(args.Length);
+        for (var i = 0; i < args.Length; i++)
+        {
+            var count = args[i].ByteCount;
+            if (!counts.IsEmpty)
+            {
+                counts[i] = count;
+            }
+
+            frameBytes += 5 + DigitCount(count) + (long)count;
+        }
+
+        if (maxFrameBytes is { } limit && frameBytes > limit)
+        {
+            throw new ElastiCacheIntegrationsRequestNotSentException($"The request exceeds the {limit}-byte cache frame limit.");
+        }
+
+        return frameBytes;
     }
 
     private static int DigitCount(int value)

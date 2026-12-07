@@ -59,6 +59,7 @@ public class OptionsValidatorTests
     [InlineData("CachePolicyTimeoutSeconds", "0", "CachePolicyTimeoutSeconds")]
     [InlineData("Reconnect", "null", "Reconnect")]
     [InlineData("Reconnect", """{"AttemptTimeoutMs":0}""", "Reconnect.AttemptTimeoutMs")]
+    [InlineData("Reconnect", """{"FallbackDurationSeconds":-1}""", "Reconnect.FallbackDurationSeconds")]
     [InlineData("Reconnect", """{"BaseDelayMs":0}""", "Reconnect.BaseDelayMs")]
     [InlineData("Reconnect", """{"MaxDelayMs":99}""", "Reconnect.MaxDelayMs")]
     [InlineData("Reconnect", """{"Jitter":1}""", "Reconnect.Jitter")]

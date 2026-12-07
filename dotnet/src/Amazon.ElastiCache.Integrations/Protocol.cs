@@ -207,13 +207,13 @@ internal static class ElastiCacheIntegrationsProtocol
 
     /// <summary>Writes <c>aws.request method url headers body metadata</c>; nothing is written on failure.</summary>
     /// <exception cref="ArgumentException">Text that is not valid UTF-16.</exception>
-    public static void WriteRequest(IBufferWriter<byte> writer, ElastiCacheIntegrationsRequest request, int? maxFrameBytes = null)
+    public static void WriteRequest(IBufferWriter<byte> writer, ElastiCacheIntegrationsRequest request, int? maxFrameBytes = null) =>
+        RespEncoder.WriteCommand(writer, RequestArguments(request), maxFrameBytes);
+
+    internal static RespArg[] RequestArguments(ElastiCacheIntegrationsRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        RespEncoder.WriteCommand(
-            writer,
-            [RequestCommand, request.Method, request.Url, NormalizeHeaders(request.Headers), request.Body, FormatMetadata(request.Metadata)],
-            maxFrameBytes);
+        return [RequestCommand, request.Method, request.Url, NormalizeHeaders(request.Headers), request.Body, FormatMetadata(request.Metadata)];
     }
 
     internal static bool IsExcludedHeader(string normalizedName) => ExcludedHeaders.Contains(normalizedName);
