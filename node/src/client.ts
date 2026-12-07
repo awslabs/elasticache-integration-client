@@ -87,9 +87,9 @@ export interface ElastiCacheIntegrationsClientConfiguration {
   /**
    * How many connections to the cache the client opens. Each has its own reconnect loop, cache
    * policy refresh and sign-in. Must be a whole number of at least 1. Defaults to 32. More
-   * connections do not raise throughput in Node.js, where one event loop thread runs the client.
-   * A small request can go on a connection other than the one reading a large reply. Requests are
-   * assigned in turn, not by load.
+   * connections do not help in Node.js, where one event loop thread runs every connection.
+   * They lower throughput and do not shorten the wait behind a large reply. Set 1 for the highest
+   * throughput. Requests are assigned in turn, not by load.
    */
   connectionPoolSize?: number;
 }
