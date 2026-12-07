@@ -55,6 +55,22 @@ class ElastiCacheIntegrationsSessionPoolTest {
     }
 
     @Test
+    void picksAlternateBetweenHealthySessionsWhenOneIsDown() {
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(1).healthy = false;
+        ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
+        pool.open();
+
+        List<ElastiCacheIntegrationsSession> picks = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            picks.add(pool.next());
+        }
+
+        assertEquals(
+                Arrays.asList(sessions.get(0), sessions.get(2), sessions.get(0), sessions.get(2)), picks);
+    }
+
+    @Test
     void whenNoSessionIsHealthyRequestsStillReachASession() {
         // The session then applies its own reconnect wait and fallback window, as with one connection.
         List<FakeSession> sessions = sessions(3);

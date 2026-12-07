@@ -57,8 +57,14 @@ final class ElastiCacheIntegrationsSessionPool {
         int size = sessions.size();
         int start = Math.floorMod(cursor.getAndIncrement(), size);
         for (int i = 0; i < size; i++) {
-            ElastiCacheIntegrationsSession candidate = sessions.get((start + i) % size);
+            int index = (start + i) % size;
+            ElastiCacheIntegrationsSession candidate = sessions.get(index);
             if (candidate.isConnectionHealthy()) {
+                if (i > 0) {
+                    // Continue after the session picked, so the one after a down session does
+                    // not get its turn too. A race with another caller only reorders picks.
+                    cursor.set(index + 1);
+                }
                 return candidate;
             }
         }
