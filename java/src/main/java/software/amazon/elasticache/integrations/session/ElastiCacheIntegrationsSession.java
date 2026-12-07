@@ -442,7 +442,9 @@ class ElastiCacheIntegrationsSession implements Closeable {
                     reauthRefresher = nextReauthRefresher;
                     state = State.OPEN;
                 }
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
+                // An Error, such as running out of native threads, can come after the config
+                // refresher has started. Stop it here, because close() cannot see it yet.
                 synchronized (stateLock) {
                     if (candidate == established) {
                         candidate = null;
