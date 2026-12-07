@@ -160,7 +160,7 @@ Requests for the tables and operations you choose in [`cachePolicyOverrides`](#c
 
 The client opens [`connectionPoolSize`](#configuration) connections to the cache, 32 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total.
 
-More connections do not raise throughput in Node.js. One event loop thread runs the client, so more connections add timers, TLS connections and IAM sign-ins without adding capacity, and measured throughput is flat or lower. The extra connections are for mixed request sizes. On one connection, a small request waits behind a large reply that is still being read. With several connections, a small request can use another one. Set `connectionPoolSize: 1` if you do not need that.
+More connections do not help in Node.js. One event loop thread runs every connection, so more connections add timers, TLS connections and IAM sign-ins without adding capacity. With 1 KB reads, 32 connections measured 29 to 31% lower throughput than 1. A small request still waits behind a large reply that is being read, because the same thread reads both, so extra connections do not shorten that wait either. Set `connectionPoolSize: 1` for the highest throughput.
 
 Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background timers for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
 

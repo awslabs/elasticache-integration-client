@@ -5,9 +5,9 @@
  * ElastiCacheIntegrationsSessionPool spreads requests across several sessions.
  *
  * Each session has its own connection, reconnect loop, config refresh and re-AUTH. A pool does not
- * raise throughput in Node.js, because one event loop thread runs the client. A small request can
- * go on a connection other than the one reading a large reply. Requests are assigned in turn, not
- * by load.
+ * help in Node.js, because one event loop thread runs every connection.
+ * It lowers throughput and does not shorten the wait behind a large reply. Requests are assigned
+ * in turn, not by load.
  */
 import type { ElastiCacheIntegrationsSession } from "./session.js";
 
