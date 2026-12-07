@@ -6,6 +6,7 @@ package software.amazon.elasticache.integrations.resp;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -299,12 +300,10 @@ public final class RespCodec {
     private static DecodeResult decodePush(byte[] data, int start, int end, int depth)
             throws IncompleteFrame {
         DecodeResult result = decodeArray(data, start, end, depth);
-        if (!(result.getValue() instanceof RespArray)) {
-            throw new ElastiCacheIntegrationsProtocolError(
-                    "Invalid RESP3 push payload: expected a non-null element list");
-        }
-        RespArray array = (RespArray) result.getValue();
-        return new DecodeResult(new RespPush(array.getElements()), result.getPosition());
+        RespValue value = result.getValue();
+        List<RespValue> elements =
+                value instanceof RespNull ? Collections.emptyList() : ((RespArray) value).getElements();
+        return new DecodeResult(new RespPush(elements), result.getPosition());
     }
 
     private static DecodeResult decodeMap(byte[] data, int start, int end, int depth)

@@ -184,6 +184,7 @@ describe("RESP codec", () => {
     Buffer.from(`$5${CRLF}helloXX`), // body is followed by a non-CRLF terminator
     Buffer.from(`$-2${CRLF}`), // only -1 is a valid null bulk length
     Buffer.from(`*-2${CRLF}`), // only -1 is a valid null array length
+    Buffer.from(`>-2${CRLF}`), // only -1 is a valid negative push length
     Buffer.from(`%-1${CRLF}`), // RESP3 has no null map
   ])("malformed framing raises ElastiCacheIntegrationsProtocolError: %j", (malformed) => {
     expect(() => decodeResp(malformed)).toThrow(ElastiCacheIntegrationsProtocolError);

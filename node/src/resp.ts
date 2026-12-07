@@ -183,7 +183,7 @@ function decodeArray(
   header: Buffer,
   afterHeader: number,
   depth: number,
-): [RespValue, number] {
+): [RespValue[] | null, number] {
   const count = parseLength(header, "array length");
   if (count === -1) {
     return [null, afterHeader];
@@ -205,7 +205,7 @@ function decodeArray(
   return [items, position];
 }
 
-/** Decode a `>` push. Pushes cannot be null; their frame type remains observable to the reader. */
+/** Decode a `>` push, treating `>-1` as an empty push. */
 function decodePush(
   data: Buffer,
   header: Buffer,
@@ -213,12 +213,7 @@ function decodePush(
   depth: number,
 ): [RespValue, number] {
   const [items, position] = decodeArray(data, header, afterHeader, depth);
-  if (!Array.isArray(items)) {
-    throw new ElastiCacheIntegrationsProtocolError(
-      `Malformed RESP push length: ${header.toString()}`,
-    );
-  }
-  return [new RespPush(items), position];
+  return [new RespPush(items ?? []), position];
 }
 
 /** Decode a `%` map. Keys and values may each be any RESP value. */

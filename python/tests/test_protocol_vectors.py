@@ -1,10 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the cross-client wire vectors in shared/protocol-vectors.json.
-
-Node and Java run the same file, so a client that drifts from the shared bytes fails its own gate.
-"""
+"""Run the cross-client wire vectors in shared/protocol-vectors.json."""
 
 import json
 from pathlib import Path
@@ -27,7 +24,7 @@ from aws_elasticache_integration_client.protocol import (
     serialize_config,
     serialize_request,
 )
-from aws_elasticache_integration_client.resp import decode_resp, encode_resp
+from aws_elasticache_integration_client.resp import RespPush, decode_resp, encode_resp
 
 pytestmark = pytest.mark.alignment
 
@@ -70,6 +67,10 @@ def test_decode_vector(vector):
     reply_bytes = vector["reply"].encode()
     reply, consumed = decode_resp(reply_bytes)
     assert consumed == len(reply_bytes)
+    if "resp" in vector:
+        assert vector["resp"] == "empty_push"
+        assert reply == RespPush(kind=b"", items=[])
+        return
     parse = parse_request_response if vector["command"] == "aws.request" else parse_config_response
 
     if "error" in vector:
@@ -110,6 +111,9 @@ def test_vectors_use_only_known_fields():
         if "hello_auth" in vector:
             assert set(vector["hello_auth"]) == {"user_id", "token"}, vector
     for vector in VECTORS["decode"]:
+        if "resp" in vector:
+            assert set(vector) == {"name", "reply", "resp"}, vector
+            continue
         outcome = set(vector) - {"name", "command", "reply"}
         assert outcome in ({"response"}, {"config"}, {"error"}, {"error", "code"}), vector
         if "response" in vector:

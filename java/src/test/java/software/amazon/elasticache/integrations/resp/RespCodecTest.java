@@ -306,8 +306,8 @@ class RespCodecTest {
     }
 
     @Test
-    void decode_nullPush_throwsProtocolError() {
-        byte[] data = ">-1\r\n".getBytes(StandardCharsets.UTF_8);
+    void decode_pushWithCountBelowMinusOne_throwsProtocolError() {
+        byte[] data = ">-2\r\n".getBytes(StandardCharsets.UTF_8);
 
         assertThrows(ElastiCacheIntegrationsProtocolError.class, () -> RespCodec.decode(data));
     }
