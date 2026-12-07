@@ -111,8 +111,8 @@ describe("RESP codec", () => {
     ]);
   });
 
-  it("decodes a null push as empty and leaves the next frame unread", () => {
-    const frame = Buffer.from(`>-1${CRLF}+OK${CRLF}`);
+  it.each([-1, -2])("decodes push count %i as empty and leaves the next frame unread", (count) => {
+    const frame = Buffer.from(`>${count}${CRLF}+OK${CRLF}`);
 
     expect(decodeResp(frame)).toStrictEqual([new RespPush([]), 5]);
   });
@@ -190,7 +190,6 @@ describe("RESP codec", () => {
     Buffer.from(`$5${CRLF}helloXX`), // body is followed by a non-CRLF terminator
     Buffer.from(`$-2${CRLF}`), // only -1 is a valid null bulk length
     Buffer.from(`*-2${CRLF}`), // only -1 is a valid null array length
-    Buffer.from(`>-2${CRLF}`), // only -1 is a valid negative push length
     Buffer.from(`%-1${CRLF}`), // RESP3 has no null map
   ])("malformed framing raises ElastiCacheIntegrationsProtocolError: %j", (malformed) => {
     expect(() => decodeResp(malformed)).toThrow(ElastiCacheIntegrationsProtocolError);

@@ -193,7 +193,15 @@ function decodeArray(
       `Malformed RESP array length: ${header.toString()}`,
     );
   }
+  return decodeItems(data, afterHeader, depth, count);
+}
 
+function decodeItems(
+  data: Buffer,
+  afterHeader: number,
+  depth: number,
+  count: number,
+): [RespValue[], number] {
   const items: RespValue[] = [];
   let position = afterHeader;
   for (let index = 0; index < count; index += 1) {
@@ -205,15 +213,16 @@ function decodeArray(
   return [items, position];
 }
 
-/** Decode a `>` push, treating `>-1` as an empty push. */
+/** Decode a `>` push. Negative counts yield an empty push as in Python. */
 function decodePush(
   data: Buffer,
   header: Buffer,
   afterHeader: number,
   depth: number,
 ): [RespValue, number] {
-  const [items, position] = decodeArray(data, header, afterHeader, depth);
-  return [new RespPush(items ?? []), position];
+  const count = parseLength(header, "push length");
+  const [items, position] = decodeItems(data, afterHeader, depth, count);
+  return [new RespPush(items), position];
 }
 
 /** Decode a `%` map. Keys and values may each be any RESP value. */

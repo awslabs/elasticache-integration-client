@@ -292,13 +292,14 @@ internal static class RespDecoder
         ref SequenceReader<byte> reader, byte prefix, int depth, ReadOnlySpan<byte> line, [NotNullWhen(true)] out RespValue? value)
     {
         value = null;
-        if (line.SequenceEqual("-1"u8))
+        bool isPush = prefix == '>';
+        if (!isPush && line.SequenceEqual("-1"u8))
         {
-            value = prefix == '*' ? RespNull.Instance : new RespPush([]);
+            value = RespNull.Instance;
             return true;
         }
 
-        var count = ParseCount(line, 1);
+        var count = ParseCount(line, 1, allowNegative: isPush);
         var items = new List<RespValue>(Math.Min(count, 1024));
         for (var i = 0; i < count; i++)
         {
@@ -310,7 +311,7 @@ internal static class RespDecoder
             items.Add(item);
         }
 
-        value = prefix == '*' ? new RespArray(items) : new RespPush(items);
+        value = isPush ? new RespPush(items) : new RespArray(items);
         return true;
     }
 
@@ -338,11 +339,11 @@ internal static class RespDecoder
         return space < 0 ? new RespError(text, string.Empty) : new RespError(text[..space], text[(space + 1)..]);
     }
 
-    private static int ParseCount(ReadOnlySpan<byte> line, int itemsPerEntry)
+    private static int ParseCount(ReadOnlySpan<byte> line, int itemsPerEntry, bool allowNegative = false)
     {
         var count = ParseLong(line, "length");
-        return count >= 0 && count <= Array.MaxLength / itemsPerEntry
-            ? (int)count
+        return (count >= 0 || allowNegative) && count <= Array.MaxLength / itemsPerEntry
+            ? (int)Math.Max(0, count)
             : throw Corrupt($"Malformed RESP length {count}");
     }
 
