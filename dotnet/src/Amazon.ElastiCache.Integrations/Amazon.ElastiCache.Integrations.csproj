@@ -9,7 +9,7 @@
     <Description>Amazon ElastiCache Integrations for the AWS SDK for .NET.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <RepositoryUrl>https://github.com/awslabs/aws-elasticache-integration-client</RepositoryUrl>
+    <RepositoryUrl>https://github.com/awslabs/elasticache-integration-client</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
