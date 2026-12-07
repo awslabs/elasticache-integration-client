@@ -306,6 +306,15 @@ class RespCodecTest {
     }
 
     @Test
+    void decode_nullPush_consumesOnlyTheEmptyPush() throws IncompleteFrame {
+        byte[] data = ">-1\r\n+OK\r\n".getBytes(StandardCharsets.UTF_8);
+        DecodeResult result = RespCodec.decode(data);
+
+        assertEquals(new RespPush(Collections.emptyList()), result.getValue());
+        assertEquals(5, result.getPosition());
+    }
+
+    @Test
     void decode_pushWithCountBelowMinusOne_throwsProtocolError() {
         byte[] data = ">-2\r\n".getBytes(StandardCharsets.UTF_8);
 

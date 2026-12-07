@@ -111,6 +111,12 @@ describe("RESP codec", () => {
     ]);
   });
 
+  it("decodes a null push as empty and leaves the next frame unread", () => {
+    const frame = Buffer.from(`>-1${CRLF}+OK${CRLF}`);
+
+    expect(decodeResp(frame)).toStrictEqual([new RespPush([]), 5]);
+  });
+
   it("decodes a aws.response push with a decimal request id", () => {
     const frame = Buffer.from(
       `>3${CRLF}$12${CRLF}aws.response${CRLF}:42${CRLF}*1${CRLF}:200${CRLF}`,
