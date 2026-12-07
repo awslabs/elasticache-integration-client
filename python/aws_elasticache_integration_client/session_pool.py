@@ -52,8 +52,9 @@ class ElastiCacheIntegrationsSessionPool:
         """Build every session at once, so startup takes one connection timeout, not one per session.
 
         A session connects while it is built. One factory runs on the caller's thread, as it did
-        before pooling. If any factory raises, the sessions that were built are closed and that
-        failure is raised unchanged, the first by position when several fail.
+        before pooling. If any factory raises, or a thread to build one cannot start, the sessions
+        that were built are closed and that failure is raised unchanged, the first by position when
+        several factories fail.
         """
         if len(session_factories) == 1:
             return cls([session_factories[0]()], close_callback)
@@ -76,12 +77,20 @@ class ElastiCacheIntegrationsSessionPool:
             )
             for index in range(len(session_factories))
         ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
+        # Starting a thread can fail, such as when the process is out of threads. Then wait for
+        # the openers that did start, so the close below also closes their sessions.
+        start_failure: BaseException | None = None
+        started: list[threading.Thread] = []
+        try:
+            for thread in threads:
+                thread.start()
+                started.append(thread)
+        except BaseException as exc:
+            start_failure = exc
+        for thread in started:
             thread.join()
 
-        failure = next((exc for exc in failures if exc is not None), None)
+        failure = start_failure or next((exc for exc in failures if exc is not None), None)
         if failure is not None:
             for session in built:
                 if session is not None:
