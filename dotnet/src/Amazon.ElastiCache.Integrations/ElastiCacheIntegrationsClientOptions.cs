@@ -43,10 +43,9 @@ public sealed partial class ElastiCacheIntegrationsClientOptions
     /// <summary>TCP connect and TLS handshake timeout in milliseconds.</summary>
     /// <remarks>
     /// This phase runs inside <see cref="ElastiCacheIntegrationsReconnectPolicy.AttemptTimeoutMs"/>,
-    /// which also covers authentication and config negotiation. A request waiting during
-    /// reconnect has a separate wait budget.
+    /// which also covers authentication and config negotiation.
     /// </remarks>
-    public int ConnectTimeoutMs { get; init; } = 1000;
+    public int ConnectTimeoutMs { get; init; } = 5000;
 
     /// <summary>Time in milliseconds to send a request and receive its reply, including write lock contention.</summary>
     public int CacheRequestTimeoutMs { get; init; } = 5000;
@@ -103,16 +102,16 @@ public sealed partial class ElastiCacheIntegrationsClientOptions
 /// <summary>How connection attempts are retried.</summary>
 public sealed class ElastiCacheIntegrationsReconnectPolicy
 {
-    /// <summary>Bring-up attempts before client creation fails.</summary>
-    public int ConnectAttempts { get; init; } = 3;
-
-    /// <summary>Limit for one whole bring-up attempt, in milliseconds.</summary>
+    /// <summary>
+    /// Timeout in milliseconds for all startup attempts and their backoff, for each background
+    /// reconnect attempt, and for requests waiting since the connection was lost.
+    /// </summary>
     public int AttemptTimeoutMs { get; init; } = 5000;
 
     /// <summary>First backoff delay in milliseconds. It doubles up to <see cref="MaxDelayMs"/>.</summary>
     public int BaseDelayMs { get; init; } = 100;
 
-    /// <summary>Largest backoff delay in milliseconds.</summary>
+    /// <summary>Largest backoff delay in milliseconds before jitter.</summary>
     public int MaxDelayMs { get; init; } = 3200;
 
     /// <summary>Random share of each delay, in [0, 1).</summary>

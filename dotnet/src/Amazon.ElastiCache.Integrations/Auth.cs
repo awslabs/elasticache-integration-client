@@ -19,6 +19,7 @@ internal sealed class IamAuthTokenProvider
     private readonly string _region;
     private readonly AWSCredentials _credentials;
     private readonly TimeProvider _time;
+    private readonly object _gate = new();
     private Task<ImmutableCredentials>? _read;
 
     public IamAuthTokenProvider(string cacheName, string userId, string region, AWSCredentials credentials, TimeProvider? timeProvider = null)
@@ -36,16 +37,22 @@ internal sealed class IamAuthTokenProvider
         ImmutableCredentials? resolved;
         try
         {
-            // The SDK's credential read takes no cancellation token. Reuse an unfinished read
-            // after a timeout so reconnect attempts cannot accumulate credential fetches.
-            if (_read is null || _read.IsCompleted)
+            Task<ImmutableCredentials> read;
+            lock (_gate)
             {
-                _read = _credentials.GetCredentialsAsync();
-                _ = _read.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                // The SDK read cannot be canceled. Reuse an unfinished read across timeouts
+                // and when reconnect overlaps reauthentication on the previous connection.
+                if (_read is null || _read.IsCompleted)
+                {
+                    _read = _credentials.GetCredentialsAsync();
+                    _ = _read.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+
+                read = _read;
             }
 
-            resolved = await _read.WaitAsync(cancellationToken).ConfigureAwait(false);
+            resolved = await read.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e) when (!cancellationToken.IsCancellationRequested)
         {

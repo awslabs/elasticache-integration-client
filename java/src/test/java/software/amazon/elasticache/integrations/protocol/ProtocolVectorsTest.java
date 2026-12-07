@@ -107,12 +107,16 @@ class ProtocolVectorsTest {
             Set<String> fields = keys(vector);
             assertTrue(
                     fields.equals(keys("frame", "name", "request"))
-                            || fields.equals(keys("frame", "name", "overrides")),
+                            || fields.equals(keys("frame", "name", "overrides"))
+                            || fields.equals(keys("frame", "hello_auth", "name")),
                     vector.toString());
             if (vector.has("request")) {
                 assertEquals(
                         keys("body", "headers", "metadata", "method", "url"), keys(vector.get("request")));
                 assertEquals(keys("operation", "service"), keys(vector.get("request").get("metadata")));
+            }
+            if (vector.has("hello_auth")) {
+                assertEquals(keys("token", "user_id"), keys(vector.get("hello_auth")));
             }
         }
         for (JsonNode vector : vectors.get("decode")) {
@@ -165,6 +169,19 @@ class ProtocolVectorsTest {
     }
 
     private static void assertEncodes(JsonNode vector) throws Exception {
+        if (vector.has("hello_auth")) {
+            JsonNode hello = vector.get("hello_auth");
+            byte[] frame =
+                    RespCodec.encodeCommand(
+                            "HELLO",
+                            utf8("3"),
+                            utf8("AUTH"),
+                            utf8(hello.get("user_id").asText()),
+                            utf8(hello.get("token").asText()));
+            assertArrayEquals(utf8(vector.get("frame").asText()), frame);
+            return;
+        }
+
         SerializedCommand command;
         if (vector.has("request")) {
             JsonNode r = vector.get("request");

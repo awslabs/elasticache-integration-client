@@ -1,0 +1,364 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+using System.Diagnostics;
+using System.Text.Json;
+using Amazon.Runtime;
+
+namespace Amazon.ElastiCache.Integrations;
+
+/// <summary>An authenticated cache session. Instances support concurrent requests.</summary>
+public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
+{
+    private readonly ElastiCacheIntegrationsClientOptions _options;
+    private readonly IamAuthTokenProvider _auth;
+    private readonly byte[] _overrides;
+    private readonly object _gate = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _admission;
+    private readonly Task _reconnectLoop;
+    private readonly Task _configRefresher;
+    private readonly Task _reauthRefresher;
+    private ElastiCacheIntegrationsConnector? _connection;
+    private TimeSpan _configRefreshInterval;
+    private long _configConfirmedAt;
+    private TaskCompletionSource<ElastiCacheIntegrationsConnector> _available = NewAvailability();
+    private Exception? _lastReconnectError;
+    private Task? _closeTask;
+    private bool _disposed;
+
+    private ElastiCacheIntegrationsCache(ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
+        byte[] overrides, ElastiCacheIntegrationsConnector connection)
+    {
+        _options = options;
+        _auth = auth;
+        _overrides = overrides;
+        _connection = connection;
+        ConfirmConfig(connection);
+        _admission = new SemaphoreSlim(options.MaxPending, options.MaxPending);
+        var jitter = options.Reconnect.Jitter;
+        _configRefresher = Refresher.RunAsync(ConfigRefreshInterval, RefreshConfigAsync, jitter, _stop.Token);
+        var authInterval = TimeSpan.FromSeconds(options.ReauthIntervalSeconds);
+        _reauthRefresher = Refresher.RunAsync(() => authInterval, ReauthenticateAsync, jitter, _stop.Token,
+            failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()));
+        _reconnectLoop = ReconnectLoopAsync(connection, _stop.Token);
+    }
+
+    /// <summary>The current server config as JSON, or null while disconnected.</summary>
+    public JsonElement? CurrentConfig
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return !_disposed && _connection is { IsOpen: true } connection ? connection.Config?.Raw : null;
+            }
+        }
+    }
+
+    /// <summary>Opens a TLS connection, authenticates with IAM, and negotiates the cache config.</summary>
+    /// <param name="options">Cache endpoint, identity and session settings.</param>
+    /// <param name="credentials">AWS credential provider. Use the same provider as the origin SDK client.</param>
+    /// <param name="cancellationToken">Cancels startup.</param>
+    public static async Task<ElastiCacheIntegrationsCache> OpenAsync(
+        ElastiCacheIntegrationsClientOptions options, AWSCredentials credentials, CancellationToken cancellationToken = default)
+    {
+        OptionsValidator.Validate(options);
+        OptionsValidator.ValidateRuntime(options);
+        ArgumentNullException.ThrowIfNull(credentials);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var auth = new IamAuthTokenProvider(options.CacheName, options.UserId, options.Region, credentials);
+        var (snapshot, overrides) = options.Snapshot();
+        try
+        {
+            var connection = await ConnectInitiallyAsync(snapshot, auth, overrides, cancellationToken).ConfigureAwait(false);
+            return new ElastiCacheIntegrationsCache(snapshot, auth, overrides, connection);
+        }
+        catch
+        {
+            ElastiCacheIntegrationsClientOptions.DisposeAll(snapshot.CaCertificates);
+            throw;
+        }
+    }
+
+    /// <summary>Sends one request to the cache. A failed request is never replayed.</summary>
+    /// <exception cref="ElastiCacheIntegrationsCacheUnavailableException">
+    /// The outage has lasted at least <see cref="ElastiCacheIntegrationsReconnectPolicy.AttemptTimeoutMs"/>.
+    /// </exception>
+    public async Task<ElastiCacheIntegrationsResponse> SendAsync(
+        ElastiCacheIntegrationsRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        Task<ElastiCacheIntegrationsConnector>? available = null;
+        ElastiCacheIntegrationsConnector connection;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_admission.Wait(0))
+            {
+                throw new ElastiCacheIntegrationsRequestNotSentException($"too many in-flight requests (max {_options.MaxPending})");
+            }
+
+            connection = _connection!;
+            if (!connection.IsOpen)
+            {
+                available = _available.Task;
+            }
+        }
+
+        try
+        {
+            if (available is not null)
+            {
+                try
+                {
+                    var elapsedMs = (long)Stopwatch.GetElapsedTime(connection.ClosedAt).TotalMilliseconds;
+                    var wait = TimeSpan.FromMilliseconds(Math.Max(0, _options.Reconnect.AttemptTimeoutMs - elapsedMs));
+                    connection = await available.WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    throw new ElastiCacheIntegrationsCacheUnavailableException(
+                        "The cache did not reconnect within the configured wait.", Volatile.Read(ref _lastReconnectError));
+                }
+            }
+
+            return await connection.RequestAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _admission.Release();
+        }
+    }
+
+    private static async Task<ElastiCacheIntegrationsConnector> ConnectInitiallyAsync(ElastiCacheIntegrationsClientOptions options,
+        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(options.Reconnect.AttemptTimeoutMs);
+        Exception? lastFailure = null;
+        try
+        {
+            for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await ConnectAsync(options, auth, overrides, deadline.Token).ConfigureAwait(false);
+                }
+                catch (ElastiCacheIntegrationsConnectionException error)
+                {
+                    lastFailure = error;
+                    await BackoffAsync(options.Reconnect, attempt, deadline.Token).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ElastiCacheIntegrationsConnectionException(
+                $"opening a connection timed out after {options.Reconnect.AttemptTimeoutMs}ms", lastFailure);
+        }
+    }
+
+    private static async Task<ElastiCacheIntegrationsConnector> ConnectAsync(ElastiCacheIntegrationsClientOptions options,
+        IamAuthTokenProvider auth, byte[] overrides, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var connection = await ElastiCacheIntegrationsConnector.OpenAsync(options, auth, overrides, cancellationToken).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return connection;
+        }
+        catch (ElastiCacheIntegrationsException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+    }
+
+    private async Task ReconnectLoopAsync(ElastiCacheIntegrationsConnector connection, CancellationToken stop)
+    {
+        try
+        {
+            while (true)
+            {
+                await connection.Closed.WaitAsync(stop).ConfigureAwait(false);
+                await connection.DisposeAsync().ConfigureAwait(false);
+                connection = await ReconnectForeverAsync(stop).ConfigureAwait(false);
+
+                lock (_gate)
+                {
+                    if (!_disposed)
+                    {
+                        _connection = connection;
+                        ConfirmConfig(connection);
+                        Volatile.Write(ref _lastReconnectError, null);
+                        _available.TrySetResult(connection);
+                        _available = NewAvailability();
+                        continue;
+                    }
+                }
+
+                await connection.DisposeAsync().ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task<ElastiCacheIntegrationsConnector> ReconnectForeverAsync(CancellationToken stop)
+    {
+        for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
+        {
+            stop.ThrowIfCancellationRequested();
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            deadline.CancelAfter(_options.Reconnect.AttemptTimeoutMs);
+            try
+            {
+                return await ConnectAsync(_options, _auth, _overrides, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
+            {
+                Volatile.Write(ref _lastReconnectError, new ElastiCacheIntegrationsConnectionException("The cache connection attempt timed out."));
+            }
+            catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested)
+            {
+                Volatile.Write(ref _lastReconnectError, error);
+            }
+
+            await BackoffAsync(_options.Reconnect, attempt, stop).ConfigureAwait(false);
+        }
+    }
+
+    private TimeSpan ConfigRefreshInterval()
+    {
+        lock (_gate)
+        {
+            return _configRefreshInterval;
+        }
+    }
+
+    private ElastiCacheIntegrationsConnector? GetOpenConnection()
+    {
+        lock (_gate)
+        {
+            return _connection is { IsOpen: true } connection ? connection : null;
+        }
+    }
+
+    private Task ReauthenticateAsync(CancellationToken cancellationToken) =>
+        GetOpenConnection()?.ReauthenticateAsync(cancellationToken) ?? Task.CompletedTask;
+
+    private async Task RefreshConfigAsync(CancellationToken cancellationToken)
+    {
+        var connection = GetOpenConnection();
+        if (connection is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await connection.RefreshConfigAsync(cancellationToken).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_connection == connection && connection.IsOpen)
+                {
+                    ConfirmConfig(connection);
+                }
+            }
+        }
+        catch (ElastiCacheIntegrationsException error)
+        {
+            if (error is ElastiCacheIntegrationsOverridesRejectedException)
+            {
+                CacheEventSource.Log.ConfigRefreshRejected();
+            }
+
+            bool stale;
+            lock (_gate)
+            {
+                stale = _connection == connection &&
+                    Stopwatch.GetElapsedTime(_configConfirmedAt).TotalSeconds >= _options.CachePolicyTimeoutSeconds;
+            }
+
+            if (stale)
+            {
+                connection.Dispose();
+            }
+        }
+    }
+
+    // Called during construction or under _gate.
+    private void ConfirmConfig(ElastiCacheIntegrationsConnector connection)
+    {
+        _configRefreshInterval = connection.Config!.RefreshInterval;
+        _configConfirmedAt = Stopwatch.GetTimestamp();
+    }
+
+    private static Task BackoffAsync(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, CancellationToken cancellationToken) =>
+        Task.Delay(ReconnectDelay(policy, attempt, Random.Shared.NextDouble()), cancellationToken);
+
+    internal static TimeSpan ReconnectDelay(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, double sample)
+    {
+        var delay = Math.Min((long)policy.BaseDelayMs << Math.Min(attempt - 1, 31), policy.MaxDelayMs);
+        var jittered = delay * (1 + policy.Jitter * (2 * sample - 1));
+        return TimeSpan.FromMilliseconds((int)Math.Clamp(jittered, 1, int.MaxValue));
+    }
+
+    private static TaskCompletionSource<ElastiCacheIntegrationsConnector> NewAvailability() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Closes the cache connection immediately and signals background work to stop.</summary>
+    public void Dispose() => _ = BeginClose();
+
+    /// <summary>Closes the cache immediately and waits for background work to exit.</summary>
+    public ValueTask DisposeAsync() => new(BeginClose());
+
+    private Task BeginClose()
+    {
+        lock (_gate)
+        {
+            if (_closeTask is not null)
+            {
+                return _closeTask;
+            }
+
+            _disposed = true;
+            _available.TrySetException(new ObjectDisposedException(nameof(ElastiCacheIntegrationsCache)));
+            _ = _available.Task.Exception;
+            var connection = _connection;
+            _connection = null;
+            connection?.Dispose();
+            _stop.Cancel();
+            return _closeTask = CloseAsync(connection);
+        }
+    }
+
+    private async Task CloseAsync(ElastiCacheIntegrationsConnector? connection)
+    {
+        try
+        {
+            await Task.WhenAll(_reconnectLoop, _configRefresher, _reauthRefresher).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (connection is not null)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+            }
+
+            _stop.Dispose();
+            ElastiCacheIntegrationsClientOptions.DisposeAll(_options.CaCertificates);
+        }
+    }
+}

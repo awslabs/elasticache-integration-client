@@ -37,7 +37,6 @@ internal static partial class OptionsValidator
         AtLeastOne(options.CachePolicyTimeoutSeconds, nameof(options.CachePolicyTimeoutSeconds));
 
         var reconnect = options.Reconnect ?? throw Invalid(nameof(options.Reconnect), "cannot be null");
-        AtLeastOne(reconnect.ConnectAttempts, "Reconnect.ConnectAttempts");
         AtLeastOne(reconnect.AttemptTimeoutMs, "Reconnect.AttemptTimeoutMs");
         AtLeastOne(reconnect.BaseDelayMs, "Reconnect.BaseDelayMs");
         if (reconnect.MaxDelayMs < reconnect.BaseDelayMs)

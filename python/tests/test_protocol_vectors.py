@@ -56,6 +56,10 @@ def test_encode_vector(vector):
                 metadata=RequestMetadata(**r["metadata"]),
             )
         )
+    elif "hello_auth" in vector:
+        hello = vector["hello_auth"]
+        command = "HELLO"
+        args = (b"3", b"AUTH", hello["user_id"].encode(), hello["token"].encode())
     else:
         command, args = serialize_config(vector["overrides"])
     assert encode_resp(command, *args) == vector["frame"].encode()
@@ -93,12 +97,18 @@ def test_vectors_use_only_known_fields():
     """This runner skips any field it doesn't know, so an unknown or missing field fails here."""
     assert set(VECTORS) == {"description", "encode", "decode"}
     for vector in VECTORS["encode"]:
-        assert set(vector) in ({"name", "request", "frame"}, {"name", "overrides", "frame"}), vector
+        assert set(vector) in (
+            {"name", "request", "frame"},
+            {"name", "overrides", "frame"},
+            {"name", "hello_auth", "frame"},
+        ), vector
         if "request" in vector:
             assert set(vector["request"]) == {"method", "url", "headers", "body", "metadata"}, (
                 vector
             )
             assert set(vector["request"]["metadata"]) == {"service", "operation"}, vector
+        if "hello_auth" in vector:
+            assert set(vector["hello_auth"]) == {"user_id", "token"}, vector
     for vector in VECTORS["decode"]:
         outcome = set(vector) - {"name", "command", "reply"}
         assert outcome in ({"response"}, {"config"}, {"error"}, {"error", "code"}), vector
