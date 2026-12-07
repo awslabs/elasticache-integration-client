@@ -57,6 +57,18 @@ describe("ElastiCacheIntegrationsSessionPool", () => {
     ]);
   });
 
+  it("alternates between healthy sessions when one is down", () => {
+    const sessions = [fakeSession(), fakeSession({ isConnectionHealthy: false }), fakeSession()];
+    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+    expect(Array.from({ length: 4 }, () => pool.next())).toEqual([
+      sessions[0],
+      sessions[2],
+      sessions[0],
+      sessions[2],
+    ]);
+  });
+
   it("still routes requests when no session is healthy", () => {
     const sessions = [
       fakeSession({ isConnectionHealthy: false }),

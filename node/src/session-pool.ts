@@ -59,11 +59,17 @@ export class ElastiCacheIntegrationsSessionPool {
   next(): ElastiCacheIntegrationsSession {
     const size = this.sessions.length;
     const start = this.cursor % size;
-    this.cursor = (this.cursor + 1) % size;
     for (let offset = 0; offset < size; offset++) {
-      const candidate = this.sessions[(start + offset) % size]!;
-      if (candidate.isConnectionHealthy) return candidate;
+      const index = (start + offset) % size;
+      const candidate = this.sessions[index]!;
+      if (candidate.isConnectionHealthy) {
+        // Continue after the session picked, so the one after a down session does not get its
+        // turn too.
+        this.cursor = (index + 1) % size;
+        return candidate;
+      }
     }
+    this.cursor = (start + 1) % size;
     return this.sessions[start]!;
   }
 
