@@ -537,7 +537,7 @@ class MockCache:
         self._listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listen_sock.bind(("127.0.0.1", 0))
-        # A pooled client opens 32 connections at once. On Linux, a backlog below that drops
+        # A pooled client opens all its connections at once. On Linux, a backlog below that drops
         # connection attempts, which retry after about 1 s and time out the test.
         self._listen_sock.listen(64)
         self.host, self.port = self._listen_sock.getsockname()[:2]

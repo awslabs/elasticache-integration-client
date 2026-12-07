@@ -106,7 +106,6 @@ def test_connection_reuse(cache, session):
         client=ddb,
         endpoint=cache.endpoint,
         cache_name="test-cache",
-        client_configuration=ElastiCacheIntegrationsClientConfiguration(connection_pool_size=1),
     )
 
     ddb.get_item(TableName="my-table", Key={"id": {"S": "42"}})

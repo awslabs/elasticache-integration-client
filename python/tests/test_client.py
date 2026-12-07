@@ -56,10 +56,6 @@ def _patch_common(monkeypatch):
 def _call(sdk_client, **kwargs):
     kwargs.setdefault("endpoint", "cache:6379")
     kwargs.setdefault("cache_name", "c")
-    # One session, so the tests that count sessions and closes see exactly one.
-    kwargs.setdefault(
-        "client_configuration", ElastiCacheIntegrationsClientConfiguration(connection_pool_size=1)
-    )
     return client_mod.install(client=sdk_client, **kwargs)
 
 
@@ -517,8 +513,8 @@ class TestClientCredentialsContract:
         assert sts_calls["n"] == 2
 
 
-def test_connection_pool_size_defaults_to_32():
-    assert ElastiCacheIntegrationsClientConfiguration().connection_pool_size == 32
+def test_connection_pool_size_defaults_to_1():
+    assert ElastiCacheIntegrationsClientConfiguration().connection_pool_size == 1
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, 1.5, 4.0, float("nan"), "4", None])

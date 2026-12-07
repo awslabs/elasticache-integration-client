@@ -36,8 +36,8 @@ from aws_elasticache_integration_client.session_pool import ElastiCacheIntegrati
 #: on the 15-minute token. The toolkit re-validates; this is the user-facing check.
 MAX_IAM_TOKEN_REFRESH_DELAY = 880
 
-#: Connections to the cache, as in the Java client.
-DEFAULT_CONNECTION_POOL_SIZE = 32
+#: Connections to the cache. One core runs the client, so more connections do not raise throughput.
+DEFAULT_CONNECTION_POOL_SIZE = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -72,9 +72,9 @@ class ElastiCacheIntegrationsClientConfiguration:
             toolkit default of 300 seconds is used.
         connection_pool_size: How many connections to the cache the client opens. Each has its
             own reconnect loop, cache policy refresh and sign-in. Must be a whole number of at
-            least 1. Defaults to 32. More connections do not raise throughput in Python, where one
-            core runs the client. A small request can go on a connection other than the one
-            reading a large reply. Requests are assigned in turn, not by load.
+            least 1. Defaults to 1. More connections do not raise throughput in Python, where one
+            core runs the client. With more than one, a small request can go on a connection
+            other than the one reading a large reply. Requests are assigned in turn, not by load.
 
     Building the configuration raises :class:`~aws_elasticache_integration_client.exceptions.ElastiCacheIntegrationsConfigError` for a value
     that is not usable.

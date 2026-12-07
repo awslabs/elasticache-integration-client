@@ -106,7 +106,7 @@ Fields of `aws_elasticache_integration_client.ElastiCacheIntegrationsClientConfi
 | `cache_policy_overrides` | `None` | What to cache and for how long, as a `dict`. See [Cache policy overrides](#cache-policy-overrides). |
 | `cache_policy_timeout` | 3600 | How long the client keeps using a cache policy the cache has not confirmed, in whole seconds. See [Cache policy timeout](#cache-policy-timeout). |
 | `iam_token_refresh_delay` | `None` (300) | How long after a token is issued a replacement is signed in the background, in whole seconds. 1 to 879. See [Authentication](#authentication). |
-| `connection_pool_size` | 32 | How many connections to the cache the client opens, as a whole number of at least 1. See [Connections](#connections). |
+| `connection_pool_size` | 1 | How many connections to the cache the client opens, as a whole number of at least 1. See [Connections](#connections). |
 
 ### Cache policy overrides
 
@@ -159,9 +159,11 @@ Requests for the tables and operations you choose in [`cache_policy_overrides`](
 
 ## Connections
 
-The client opens [`connection_pool_size`](#configuration) connections to the cache, 32 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total.
+The client opens [`connection_pool_size`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total.
 
-More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity, and measured throughput is flat or lower. The extra connections are for mixed request sizes. On one connection, a small request waits behind a large reply that is still being read. With several connections, a small request can use another one. Set `connection_pool_size=1` if you do not need that.
+More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity. With 1 KB reads, 32 connections measured 14% lower throughput than 1.
+
+Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. With 4 callers reading 380 KB items, 8 connections cut the small-read median from 20.3 ms to 7.7 ms, while the large reads kept 45% of their rate and 1 KB throughput was 4% lower.
 
 Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background threads for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
 
