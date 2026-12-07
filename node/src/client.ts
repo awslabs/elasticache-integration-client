@@ -26,8 +26,8 @@ import {
 } from "./session.js";
 import { ElastiCacheIntegrationsSessionPool } from "./session-pool.js";
 
-/** Connections to the cache. */
-const DEFAULT_CONNECTION_POOL_SIZE = 32;
+/** Connections to the cache. One event loop runs them all, so more do not raise throughput. */
+const DEFAULT_CONNECTION_POOL_SIZE = 1;
 
 /**
  * Configuration for a ElastiCacheIntegrations client. All fields are optional and use defaults
@@ -86,10 +86,10 @@ export interface ElastiCacheIntegrationsClientConfiguration {
   iamTokenRefreshDelay?: number;
   /**
    * How many connections to the cache the client opens. Each has its own reconnect loop, cache
-   * policy refresh and sign-in. Must be a whole number of at least 1. Defaults to 32. More
+   * policy refresh and sign-in. Must be a whole number of at least 1. Defaults to 1. More
    * connections do not help in Node.js, where one event loop thread runs every connection.
-   * They lower throughput and do not shorten the wait behind a large reply. Set 1 for the highest
-   * throughput. Requests are assigned in turn, not by load.
+   * They lower throughput and do not shorten the wait behind a large reply. Requests are assigned
+   * in turn, not by load.
    */
   connectionPoolSize?: number;
 }

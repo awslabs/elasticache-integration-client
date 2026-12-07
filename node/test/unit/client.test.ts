@@ -131,7 +131,6 @@ const options = {
   clientConfiguration: {
     cachePolicyOverrides: { timeout: 42 },
     cacheRequestTimeout: 1234,
-    connectionPoolSize: 1,
   },
 };
 
@@ -177,16 +176,14 @@ describe("install", () => {
     expect(mocks.handle.install).toHaveBeenCalledOnce();
   });
 
-  it("opens 32 sessions that share one auth provider by default", async () => {
+  it("opens one session by default", async () => {
     setup();
 
     await install({ client: new FakeClient(), endpoint: options.endpoint, cacheName: "my-cache" });
 
-    expect(mocks.sessionConstructor).toHaveBeenCalledTimes(32);
-    expect(mocks.session.open).toHaveBeenCalledTimes(32);
+    expect(mocks.sessionConstructor).toHaveBeenCalledOnce();
+    expect(mocks.session.open).toHaveBeenCalledOnce();
     expect(mocks.buildCacheAuthProvider).toHaveBeenCalledOnce();
-    const factories = mocks.sessionConstructor.mock.calls.map(([factory]) => factory);
-    expect(new Set(factories).size).toBe(1);
   });
 
   it("opens connectionPoolSize sessions and closes the shared auth provider once, after them", async () => {
@@ -199,6 +196,9 @@ describe("install", () => {
     });
 
     expect(mocks.sessionConstructor).toHaveBeenCalledTimes(3);
+    expect(mocks.buildCacheAuthProvider).toHaveBeenCalledOnce();
+    const factories = mocks.sessionConstructor.mock.calls.map(([factory]) => factory);
+    expect(new Set(factories).size).toBe(1);
     const pool = mocks.handleConstructor.mock.calls[0]![1] as { destroy: () => void };
     pool.destroy();
     pool.destroy();
