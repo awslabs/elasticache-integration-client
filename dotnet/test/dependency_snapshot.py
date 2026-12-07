@@ -32,7 +32,9 @@ def manifest(lockfile, scope):
 
     if not resolved:
         raise SystemExit(f"No NuGet dependencies in {lockfile}")
-    name = lockfile.as_posix()
+    # Use the project path so GitHub can match the resolved graph to its manifest.
+    (project,) = lockfile.parent.glob("*.csproj")
+    name = project.as_posix()
     return {"name": name, "file": {"source_location": name}, "resolved": resolved}
 
 
@@ -43,7 +45,8 @@ def main():
         if not lockfiles:
             raise SystemExit(f"No NuGet lockfiles in dotnet/{directory}")
         for lockfile in lockfiles:
-            manifests[lockfile.as_posix()] = manifest(lockfile, scope)
+            project_manifest = manifest(lockfile, scope)
+            manifests[project_manifest["name"]] = project_manifest
 
     print(json.dumps({
         "version": 0,

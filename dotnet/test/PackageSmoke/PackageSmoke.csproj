@@ -7,7 +7,4 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <NuGetAuditMode>all</NuGetAuditMode>
   </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Amazon.ElastiCache.Integrations" Version="[$(SmokePackageVersion)]" />
-  </ItemGroup>
 </Project>

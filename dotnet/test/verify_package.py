@@ -70,12 +70,9 @@ def smoke(package, version, directory):
     config_file = directory / "NuGet.Config"
     config.write(config_file, encoding="utf-8", xml_declaration=True)
 
-    version_arg = f"-p:SmokePackageVersion={version}"
-    dotnet(
-        "restore", "--configfile", config_file, "--packages", directory / "packages",
-        version_arg, cwd=directory,
-    )
-    dotnet("run", "-c", "Release", "--no-restore", version_arg, cwd=directory)
+    dotnet("add", "package", PACKAGE_ID, "--version", f"[{version}]", "--no-restore", cwd=directory)
+    dotnet("restore", "--configfile", config_file, "--packages", directory / "packages", cwd=directory)
+    dotnet("run", "-c", "Release", "--no-restore", cwd=directory)
 
 
 def main():
