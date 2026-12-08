@@ -38,6 +38,7 @@ import software.amazon.elasticache.integrations.model.ElastiCacheIntegrationsRes
 import software.amazon.elasticache.integrations.model.RequestMetadata;
 import software.amazon.elasticache.integrations.model.ResolvedConfig;
 import software.amazon.elasticache.integrations.resp.DecodeResult;
+import software.amazon.elasticache.integrations.resp.RespArray;
 import software.amazon.elasticache.integrations.resp.RespCodec;
 import software.amazon.elasticache.integrations.resp.RespPush;
 
@@ -216,8 +217,13 @@ class ProtocolVectorsTest {
         DecodeResult decoded = RespCodec.decode(replyBytes);
         assertEquals(replyBytes.length, decoded.getPosition());
         if (vector.has("resp")) {
-            assertEquals("empty_push", vector.get("resp").asText());
-            assertEquals(new RespPush(Collections.emptyList()), decoded.getValue());
+            String resp = vector.get("resp").asText();
+            if (resp.equals("empty_array")) {
+                assertEquals(new RespArray(Collections.emptyList()), decoded.getValue());
+            } else {
+                assertEquals("empty_push", resp);
+                assertEquals(new RespPush(Collections.emptyList()), decoded.getValue());
+            }
             return;
         }
         boolean isRequest = vector.get("command").asText().equals("aws.request");

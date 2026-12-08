@@ -251,7 +251,7 @@ internal static class RespDecoder
             case (byte)'$':
                 return TryReadBlob(ref reader, ParseLong(line, "length"), out value);
             case (byte)'%':
-                return TryReadMap(ref reader, depth, ParseCount(line, 2), out value);
+                return TryReadMap(ref reader, depth, ValidateCount(ParseLong(line, "length"), 2), out value);
             default:
                 return TryReadAggregate(ref reader, prefix, depth, line, out value);
         }
@@ -293,13 +293,15 @@ internal static class RespDecoder
     {
         value = null;
         bool isPush = prefix == '>';
-        if (!isPush && line.SequenceEqual("-1"u8))
+        var length = ParseLong(line, "length");
+        if (!isPush && length == -1)
         {
             value = RespNull.Instance;
             return true;
         }
 
-        var count = ParseCount(line, 1, allowNegative: isPush);
+        // Zero and negative counts yield empty aggregates after the null array case.
+        var count = ValidateCount(Math.Max(0, length), 1);
         var items = new List<RespValue>(Math.Min(count, 1024));
         for (var i = 0; i < count; i++)
         {
@@ -339,13 +341,10 @@ internal static class RespDecoder
         return space < 0 ? new RespError(text, string.Empty) : new RespError(text[..space], text[(space + 1)..]);
     }
 
-    private static int ParseCount(ReadOnlySpan<byte> line, int itemsPerEntry, bool allowNegative = false)
-    {
-        var count = ParseLong(line, "length");
-        return (count >= 0 || allowNegative) && count <= Array.MaxLength / itemsPerEntry
-            ? (int)Math.Max(0, count)
+    private static int ValidateCount(long count, int itemsPerEntry) =>
+        count >= 0 && count <= Array.MaxLength / itemsPerEntry
+            ? (int)count
             : throw Corrupt($"Malformed RESP length {count}");
-    }
 
     private static long ParseLong(ReadOnlySpan<byte> line, string what) =>
         Utf8Parser.TryParse(line, out long n, out var consumed) && consumed == line.Length

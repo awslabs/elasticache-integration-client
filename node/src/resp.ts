@@ -177,7 +177,7 @@ function decodeNull(_data: Buffer, header: Buffer, afterHeader: number): [RespVa
   return [null, afterHeader];
 }
 
-/** Decode a `*` array, or `null` for the `*-1` null array. */
+/** Decode a `*` array. Count -1 yields null, and zero or counts below -1 yield an empty array. */
 function decodeArray(
   data: Buffer,
   header: Buffer,
@@ -188,20 +188,7 @@ function decodeArray(
   if (count === -1) {
     return [null, afterHeader];
   }
-  if (count < -1) {
-    throw new ElastiCacheIntegrationsProtocolError(
-      `Malformed RESP array length: ${header.toString()}`,
-    );
-  }
-  return decodeItems(data, afterHeader, depth, count);
-}
 
-function decodeItems(
-  data: Buffer,
-  afterHeader: number,
-  depth: number,
-  count: number,
-): [RespValue[], number] {
   const items: RespValue[] = [];
   let position = afterHeader;
   for (let index = 0; index < count; index += 1) {
@@ -213,16 +200,15 @@ function decodeItems(
   return [items, position];
 }
 
-/** Decode a `>` push. Negative counts yield an empty push as in Python. */
+/** Decode a `>` push. Zero and negative counts yield an empty push. */
 function decodePush(
   data: Buffer,
   header: Buffer,
   afterHeader: number,
   depth: number,
 ): [RespValue, number] {
-  const count = parseLength(header, "push length");
-  const [items, position] = decodeItems(data, afterHeader, depth, count);
-  return [new RespPush(items), position];
+  const [items, position] = decodeArray(data, header, afterHeader, depth);
+  return [new RespPush(items ?? []), position];
 }
 
 /** Decode a `%` map. Keys and values may each be any RESP value. */

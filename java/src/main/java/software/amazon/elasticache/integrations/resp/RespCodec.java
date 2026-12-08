@@ -131,9 +131,9 @@ public final class RespCodec {
             case '$':
                 return decodeBulkString(data, start, end);
             case '*':
-                return decodeSequence(data, start, end, depth, false);
+                return decodeArray(data, start, end, depth);
             case '>':
-                return decodeSequence(data, start, end, depth, true);
+                return decodePush(data, start, end, depth);
             case '%':
                 return decodeMap(data, start, end, depth);
             case '_':
@@ -264,8 +264,8 @@ public final class RespCodec {
         return new DecodeResult(RespNull.INSTANCE, crlfPos + 2);
     }
 
-    private static DecodeResult decodeSequence(
-            byte[] data, int start, int end, int depth, boolean push) throws IncompleteFrame {
+    private static DecodeResult decodeArray(byte[] data, int start, int end, int depth)
+            throws IncompleteFrame {
         int crlfPos = findCrlf(data, start + 1, end);
         if (crlfPos < 0) {
             throw new IncompleteFrame("Incomplete array length");
@@ -279,17 +279,11 @@ public final class RespCodec {
             throw new ElastiCacheIntegrationsProtocolError("Invalid array count: " + countStr);
         }
 
-        // Python decodes negative push counts as empty pushes.
-        if (push && count < 0) {
-            return new DecodeResult(new RespPush(Collections.emptyList()), crlfPos + 2);
-        }
         if (count == -1) {
             return new DecodeResult(RespNull.INSTANCE, crlfPos + 2);
         }
-        if (count < -1) {
-            throw new ElastiCacheIntegrationsProtocolError("Invalid array count: " + count);
-        }
 
+        // Zero and counts below -1 decode as empty arrays.
         List<RespValue> elements = new ArrayList<>();
         int pos = crlfPos + 2;
         for (int i = 0; i < count; i++) {
@@ -297,7 +291,17 @@ public final class RespCodec {
             elements.add(element.getValue());
             pos = element.getPosition();
         }
-        return new DecodeResult(push ? new RespPush(elements) : new RespArray(elements), pos);
+        return new DecodeResult(new RespArray(elements), pos);
+    }
+
+    private static DecodeResult decodePush(byte[] data, int start, int end, int depth)
+            throws IncompleteFrame {
+        // Zero and negative counts decode as empty pushes.
+        DecodeResult result = decodeArray(data, start, end, depth);
+        RespValue value = result.getValue();
+        List<RespValue> elements =
+                value instanceof RespNull ? Collections.emptyList() : ((RespArray) value).getElements();
+        return new DecodeResult(new RespPush(elements), result.getPosition());
     }
 
     private static DecodeResult decodeMap(byte[] data, int start, int end, int depth)

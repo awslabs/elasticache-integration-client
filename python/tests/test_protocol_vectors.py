@@ -68,8 +68,11 @@ def test_decode_vector(vector):
     reply, consumed = decode_resp(reply_bytes)
     assert consumed == len(reply_bytes)
     if "resp" in vector:
-        assert vector["resp"] == "empty_push"
-        assert reply == RespPush(kind=b"", items=[])
+        if vector["resp"] == "empty_array":
+            assert reply == []
+        else:
+            assert vector["resp"] == "empty_push"
+            assert reply == RespPush(kind=b"", items=[])
         return
     parse = parse_request_response if vector["command"] == "aws.request" else parse_config_response
 

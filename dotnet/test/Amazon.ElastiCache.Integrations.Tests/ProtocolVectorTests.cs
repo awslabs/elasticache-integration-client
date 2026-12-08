@@ -115,8 +115,15 @@ public class ProtocolVectorTests
         Assert.True(buffer.IsEmpty, "the reply was not consumed whole");
         if (vector.TryGetProperty("resp", out var resp))
         {
-            Assert.Equal("empty_push", resp.GetString());
-            Assert.Empty(Assert.IsType<RespPush>(reply).Items);
+            if (resp.GetString() == "empty_array")
+            {
+                Assert.Empty(Assert.IsType<RespArray>(reply).Items);
+            }
+            else
+            {
+                Assert.Equal("empty_push", resp.GetString());
+                Assert.Empty(Assert.IsType<RespPush>(reply).Items);
+            }
             return;
         }
 

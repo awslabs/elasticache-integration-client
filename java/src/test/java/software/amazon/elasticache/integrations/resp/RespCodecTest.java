@@ -298,21 +298,13 @@ class RespCodecTest {
         assertFalse(result.getValue() instanceof RespArray);
     }
 
-    @Test
-    void decode_emptyPush() throws IncompleteFrame {
-        DecodeResult result = RespCodec.decode(">0\r\n".getBytes(StandardCharsets.UTF_8));
-
-        assertEquals(new RespPush(Collections.emptyList()), result.getValue());
-    }
-
     @ParameterizedTest
-    @ValueSource(ints = {-1, -2})
-    void decode_negativePushCount_consumesOnlyTheEmptyPush(int count) throws IncompleteFrame {
-        byte[] data = (">" + count + "\r\n+OK\r\n").getBytes(StandardCharsets.UTF_8);
-        DecodeResult result = RespCodec.decode(data);
+    @ValueSource(strings = {">0\r\n", ">-1\r\n", ">-2\r\n"})
+    void decode_emptyPush(String push) throws IncompleteFrame {
+        DecodeResult result = RespCodec.decode((push + "+OK\r\n").getBytes(StandardCharsets.UTF_8));
 
         assertEquals(new RespPush(Collections.emptyList()), result.getValue());
-        assertEquals(5, result.getPosition());
+        assertEquals(push.length(), result.getPosition());
     }
 
     // === Incomplete frame tests ===
@@ -388,12 +380,6 @@ class RespCodecTest {
     @Test
     void decode_garbage_bulkStringLengthBelowNullSentinel() {
         byte[] data = "$-2\r\n".getBytes(StandardCharsets.UTF_8);
-        assertThrows(ElastiCacheIntegrationsProtocolError.class, () -> RespCodec.decode(data));
-    }
-
-    @Test
-    void decode_garbage_arrayLengthBelowNullSentinel() {
-        byte[] data = "*-2\r\n".getBytes(StandardCharsets.UTF_8);
         assertThrows(ElastiCacheIntegrationsProtocolError.class, () -> RespCodec.decode(data));
     }
 

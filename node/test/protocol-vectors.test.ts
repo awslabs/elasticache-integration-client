@@ -45,7 +45,8 @@ interface DecodeReplyVector {
   code?: string;
 }
 
-type DecodeVector = DecodeReplyVector | { name: string; reply: string; resp: "empty_push" };
+type DecodeVector =
+  DecodeReplyVector | { name: string; reply: string; resp: "empty_push" | "empty_array" };
 
 const VECTORS = JSON.parse(
   readFileSync(new URL("../../shared/protocol-vectors.json", import.meta.url), "utf8"),
@@ -115,8 +116,12 @@ function assertDecodes(vector: DecodeVector): void {
   const [reply, consumed] = decodeResp(replyBytes);
   expect(consumed).toBe(replyBytes.length);
   if ("resp" in vector) {
-    expect(vector.resp).toBe("empty_push");
-    expect(reply).toStrictEqual(new RespPush([]));
+    if (vector.resp === "empty_array") {
+      expect(reply).toStrictEqual([]);
+    } else {
+      expect(vector.resp).toBe("empty_push");
+      expect(reply).toStrictEqual(new RespPush([]));
+    }
     return;
   }
   const parse = vector.command === "aws.request" ? parseRequestResponse : parseConfigResponse;

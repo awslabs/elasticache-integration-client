@@ -111,10 +111,11 @@ describe("RESP codec", () => {
     ]);
   });
 
-  it.each([-1, -2])("decodes push count %i as empty and leaves the next frame unread", (count) => {
-    const frame = Buffer.from(`>${count}${CRLF}+OK${CRLF}`);
+  it.each([">0", ">-1", ">-2"])("decodes an empty push (%s)", (header) => {
+    const push = `${header}${CRLF}`;
+    const frame = Buffer.from(`${push}+OK${CRLF}`);
 
-    expect(decodeResp(frame)).toStrictEqual([new RespPush([]), 5]);
+    expect(decodeResp(frame)).toStrictEqual([new RespPush([]), push.length]);
   });
 
   it("decodes a aws.response push with a decimal request id", () => {
@@ -189,7 +190,6 @@ describe("RESP codec", () => {
   it.each([
     Buffer.from(`$5${CRLF}helloXX`), // body is followed by a non-CRLF terminator
     Buffer.from(`$-2${CRLF}`), // only -1 is a valid null bulk length
-    Buffer.from(`*-2${CRLF}`), // only -1 is a valid null array length
     Buffer.from(`%-1${CRLF}`), // RESP3 has no null map
   ])("malformed framing raises ElastiCacheIntegrationsProtocolError: %j", (malformed) => {
     expect(() => decodeResp(malformed)).toThrow(ElastiCacheIntegrationsProtocolError);
