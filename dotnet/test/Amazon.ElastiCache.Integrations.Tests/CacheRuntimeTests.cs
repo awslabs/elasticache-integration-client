@@ -6,7 +6,6 @@ using System.Diagnostics.Tracing;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using System.Threading.Channels;
 using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
@@ -348,7 +347,7 @@ public class CacheRuntimeTests
     public async Task RejectedConfigRefreshEmitsAnErrorAndKeepsTheCurrentConfig()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        using var listener = new CacheEventListener();
+        using var listener = new CacheEventListener(1);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var startup = OpenAsync(server, root, cancellationToken);
@@ -714,21 +713,6 @@ public class CacheRuntimeTests
     {
         await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
         Assert.Equal(["aws.config", """{"version":"1.0"}"""], await server.ReadCommandAsync());
-    }
-
-    private sealed class CacheEventListener : EventListener
-    {
-        public Channel<EventWrittenEventArgs> Events { get; } = Channel.CreateUnbounded<EventWrittenEventArgs>();
-
-        protected override void OnEventSourceCreated(EventSource eventSource)
-        {
-            if (eventSource.Name == "Amazon-ElastiCache-Integrations")
-            {
-                EnableEvents(eventSource, EventLevel.Error);
-            }
-        }
-
-        protected override void OnEventWritten(EventWrittenEventArgs eventData) => Events.Writer.TryWrite(eventData);
     }
 
     private sealed class RotatingCredentials : AWSCredentials

@@ -147,7 +147,12 @@ internal static class RespEncoder
         }
 
         var counts = args.Length <= 16 ? stackalloc int[args.Length] : new int[args.Length];
-        var frameBytes = CheckCommandSize(args, maxFrameBytes, counts);
+        var frameBytes = MeasureCommand(args, counts, maxFrameBytes);
+        WriteMeasuredCommand(writer, args, counts, frameBytes);
+    }
+
+    private static void WriteMeasuredCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args, ReadOnlySpan<int> counts, long frameBytes)
+    {
 
         // Reserve room for the frame and the scratch space WriteHeader asks for.
         _ = writer.GetSpan((int)Math.Min(frameBytes + MaxHeaderLength, Array.MaxLength));
@@ -158,18 +163,13 @@ internal static class RespEncoder
         }
     }
 
-    internal static long CheckCommandSize(ReadOnlySpan<RespArg> args, int? maxFrameBytes, Span<int> counts = default)
+    private static long MeasureCommand(ReadOnlySpan<RespArg> args, Span<int> counts, int? maxFrameBytes)
     {
         long frameBytes = 3 + DigitCount(args.Length);
         for (var i = 0; i < args.Length; i++)
         {
-            var count = args[i].ByteCount;
-            if (!counts.IsEmpty)
-            {
-                counts[i] = count;
-            }
-
-            frameBytes += 5 + DigitCount(count) + (long)count;
+            counts[i] = args[i].ByteCount;
+            frameBytes += 5 + DigitCount(counts[i]) + (long)counts[i];
         }
 
         if (maxFrameBytes is { } limit && frameBytes > limit)
@@ -178,6 +178,24 @@ internal static class RespEncoder
         }
 
         return frameBytes;
+    }
+
+    // Keep the arguments and their measured sizes while waiting for reconnect or capacity.
+    // Allocate the output buffer only when the connector is ready to send.
+    internal sealed class PreparedCommand
+    {
+        private readonly RespArg[] _args;
+        private readonly int[] _counts;
+        private readonly long _frameBytes;
+
+        public PreparedCommand(RespArg[] args, int maxFrameBytes)
+        {
+            _args = args;
+            _counts = new int[args.Length];
+            _frameBytes = MeasureCommand(args, _counts, maxFrameBytes);
+        }
+
+        public void WriteTo(IBufferWriter<byte> writer) => WriteMeasuredCommand(writer, _args, _counts, _frameBytes);
     }
 
     private static int DigitCount(int value)

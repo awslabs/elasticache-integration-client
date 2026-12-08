@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json;
 using Amazon.Runtime;
@@ -107,14 +106,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
         try
         {
-            var frame = new ArrayBufferWriter<byte>();
-            ElastiCacheIntegrationsProtocol.WriteRequest(frame, request, ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes);
+            var prepared = ElastiCacheIntegrationsProtocol.PrepareRequest(request);
             if (reconnect is not null)
             {
                 connection = await WaitForReconnectAsync(connection, reconnect, cancellationToken).ConfigureAwait(false);
             }
 
-            return await connection.RequestAsync(frame.WrittenMemory, cancellationToken).ConfigureAwait(false);
+            return await connection.RequestAsync(prepared, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -134,8 +132,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             return null;
         }
 
-        var args = ElastiCacheIntegrationsProtocol.RequestArguments(request);
-        RespEncoder.CheckCommandSize(args, ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes);
+        var prepared = ElastiCacheIntegrationsProtocol.PrepareRequest(request);
         if (reconnect is not null)
         {
             try
@@ -176,10 +173,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 return null;
             }
 
-            var frame = new ArrayBufferWriter<byte>();
-            RespEncoder.WriteCommand(frame, args.AsSpan());
-            var remaining = Math.Max(1, timeout - (int)Math.Min(timeout, Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds));
-            return await connection.RequestAsync(frame.WrittenMemory, cancellationToken, remaining).ConfigureAwait(false);
+            return await connection.RequestAsync(prepared, cancellationToken, startedAt).ConfigureAwait(false);
         }
         catch (ElastiCacheIntegrationsRejectedException error) when (error.Code == ServerErrors.AuthError)
         {
@@ -196,9 +190,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             throw new ElastiCacheIntegrationsCacheUnavailableException("The cache connection had no free capacity in time.", error);
         }
         catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested &&
-            (error is ElastiCacheIntegrationsTimeoutException ||
-             (!connection.IsOpen && error is ElastiCacheIntegrationsConnectionLostException) ||
-             (connection.IsOpen && error is ElastiCacheIntegrationsRejectedException { Code: "ORIGIN_ERROR" or "INTERNAL_ERROR" })))
+            IsRetryableRequestFailure(error, connection.IsOpen))
         {
             cancellationToken.ThrowIfCancellationRequested();
             // The SDK owns retries for requests that may have reached the cache.
@@ -209,6 +201,14 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             _admission.Release();
         }
     }
+
+    internal static bool IsRetryableRequestFailure(ElastiCacheIntegrationsException error, bool connectionOpen) => error switch
+    {
+        ElastiCacheIntegrationsTimeoutException => true,
+        ElastiCacheIntegrationsConnectionLostException => !connectionOpen,
+        ElastiCacheIntegrationsRejectedException { Code: "ORIGIN_ERROR" or "INTERNAL_ERROR" } => connectionOpen,
+        _ => false,
+    };
 
     private (ElastiCacheIntegrationsConnector Connection, Task<ElastiCacheIntegrationsConnector>? Reconnect, CancellationToken Stop)
         ConnectionSnapshot()
@@ -227,7 +227,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         var remaining = _options.Reconnect.AttemptTimeoutMs - Stopwatch.GetElapsedTime(connection.ClosedAt).TotalMilliseconds;
         try
         {
-            return await reconnect.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(0, remaining)), cancellationToken).ConfigureAwait(false);
+            return await reconnect.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(remaining))), cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -345,6 +345,11 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             }
             catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested)
             {
+                if (error is ElastiCacheIntegrationsConfigUnevaluableException)
+                {
+                    CacheEventSource.Log.ReconnectConfigUnevaluable();
+                }
+
                 Volatile.Write(ref _lastReconnectError, error);
             }
 
@@ -395,6 +400,10 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             if (error is ElastiCacheIntegrationsOverridesRejectedException)
             {
                 CacheEventSource.Log.ConfigRefreshRejected();
+            }
+            else if (error is ElastiCacheIntegrationsConfigUnevaluableException)
+            {
+                CacheEventSource.Log.RefreshConfigUnevaluable();
             }
 
             bool stale;

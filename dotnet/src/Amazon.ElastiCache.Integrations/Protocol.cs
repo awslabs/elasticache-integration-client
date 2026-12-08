@@ -210,7 +210,10 @@ internal static class ElastiCacheIntegrationsProtocol
     public static void WriteRequest(IBufferWriter<byte> writer, ElastiCacheIntegrationsRequest request, int? maxFrameBytes = null) =>
         RespEncoder.WriteCommand(writer, RequestArguments(request), maxFrameBytes);
 
-    internal static RespArg[] RequestArguments(ElastiCacheIntegrationsRequest request)
+    internal static RespEncoder.PreparedCommand PrepareRequest(ElastiCacheIntegrationsRequest request) =>
+        new(RequestArguments(request), MaxRequestFrameBytes);
+
+    private static RespArg[] RequestArguments(ElastiCacheIntegrationsRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         return [RequestCommand, request.Method, request.Url, NormalizeHeaders(request.Headers), request.Body, FormatMetadata(request.Metadata)];

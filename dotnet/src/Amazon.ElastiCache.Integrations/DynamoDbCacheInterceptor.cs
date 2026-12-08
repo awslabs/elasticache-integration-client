@@ -8,6 +8,8 @@ namespace Amazon.ElastiCache.Integrations;
 internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cache, RoutingPredicates predicates)
     : IElastiCacheIntegrationsRequestInterceptor
 {
+    private static readonly string[] AdditionalExcludedHeaders = ["host", "x-amz-content-sha256"];
+
     private const string TargetPrefix = "DynamoDB_20120810.";
 
     public async ValueTask<HttpResponseMessage?> InterceptAsync(
@@ -45,7 +47,7 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
         foreach (var (name, values) in request.Headers.NonValidated.Concat(content.Headers.NonValidated))
         {
             var normalized = name.ToLowerInvariant();
-            if (!ElastiCacheIntegrationsProtocol.IsExcludedHeader(normalized) && normalized is not ("host" or "x-amz-content-sha256"))
+            if (!ElastiCacheIntegrationsProtocol.IsExcludedHeader(normalized) && !AdditionalExcludedHeaders.Contains(normalized))
             {
                 headers[normalized] = values.ToString();
             }

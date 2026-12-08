@@ -209,10 +209,19 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died before the reply.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">The reply has the wrong shape; the connection stays up.</exception>
-    public async Task<ElastiCacheIntegrationsResponse> RequestAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken, int? timeoutMs = null)
+    public async Task<ElastiCacheIntegrationsResponse> RequestAsync(RespEncoder.PreparedCommand request, CancellationToken cancellationToken, long? startedAt = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var frame = new ArrayBufferWriter<byte>();
+        request.WriteTo(frame);
+        var timeout = _options.CacheRequestTimeoutMs;
+        if (startedAt is { } start)
+        {
+            timeout = Math.Max(1, timeout - (int)Math.Min(timeout, Stopwatch.GetElapsedTime(start).TotalMilliseconds));
+        }
+
         var value = await ExecuteAsync(
-            ElastiCacheIntegrationsProtocol.RequestCommand, frame, true, timeoutMs ?? _options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+            ElastiCacheIntegrationsProtocol.RequestCommand, frame.WrittenMemory, true, timeout, cancellationToken).ConfigureAwait(false);
 
         if (value is RespError { Code: ServerErrors.AuthError })
         {

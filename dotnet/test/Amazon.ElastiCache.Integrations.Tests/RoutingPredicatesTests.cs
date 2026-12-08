@@ -66,6 +66,10 @@ public sealed class RoutingPredicatesTests
 
     [Theory]
     [InlineData("""{"predicates":null}""")]
+    [InlineData("""{"predicates":{}}""")]
+    [InlineData("""{"predicates":[1]}""")]
+    [InlineData("""{"predicates":[{}]}""")]
+    [InlineData("""{"predicates":[{"expr":1}]}""")]
     [InlineData("""{"predicates":[{"expr":" " }]}""")]
     [InlineData("""{"predicates":[{"expr":"(( " }]}""")]
     public void InvalidPoliciesFailValidation(string config)
