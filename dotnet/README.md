@@ -16,7 +16,7 @@ await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBCli
 
 The client uses the supplied AWS SDK credentials for both DynamoDB and the cache. It owns the cache session and closes it on disposal.
 
-The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
 
 Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit use the original signed request on the SDK origin path. Direct synchronous HTTP calls also use the origin path. If cache capacity is exhausted, an eligible request waits for a slot and reserves a quarter of `CacheRequestTimeoutMs` for the reply. A capacity timeout uses the origin path unless `Reconnect.FallbackDurationSeconds` is `0`.
 

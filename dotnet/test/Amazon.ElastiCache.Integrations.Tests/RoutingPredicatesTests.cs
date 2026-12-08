@@ -49,10 +49,30 @@ public sealed class RoutingPredicatesTests
     [InlineData("""{"predicates":[{"expr":"true"}]}""", "[]", false)]
     [InlineData("""{"predicates":[{"expr":"true"}]}""", "{", false)]
     [InlineData("""{"predicates":[{"expr":"body.missing == 'a'"},{"expr":"headers['x-amz-target'] == 'target'"}]}""", "{}", true)]
-    [InlineData("""{"predicates":[{"expr":"method == 'POST' && operation == 'override'","vars":{"operation":"override"}}]}""", "{}", true)]
-    public void HandlesMissingPoliciesEvaluationErrorsAndVariables(string config, string body, bool expected)
+    public void HandlesMissingPoliciesAndEvaluationErrors(string config, string body, bool expected)
     {
         Assert.Equal(expected, new RoutingPredicates().Matches(Config(config), Request("GetItem", body)));
+    }
+
+    [Theory]
+    [InlineData("service == 'dynamodb' && operation == 'GetItem' && method == 'POST' && url.startsWith('https://dynamodb.') && headers['x-amz-target'] == 'target' && body.TableName == allowedTable", true)]
+    [InlineData("operation == 'PutItem' || body.TableName == 'Orders'", false)]
+    public void RequestFieldsTakePrecedenceOverPolicyVariables(string expression, bool expected)
+    {
+        var config = Config($$"""
+            {
+              "predicates": [{
+                "expr": "{{expression}}",
+                "vars": {
+                  "service": "other", "operation": "PutItem", "method": "GET", "url": "other",
+                  "headers": {"x-amz-target": "other"}, "body": {"TableName": "Orders"},
+                  "allowedTable": "Users"
+                }
+              }]
+            }
+            """);
+
+        Assert.Equal(expected, new RoutingPredicates().Matches(config, Request("GetItem", """{"TableName":"Users"}""")));
     }
 
     [Theory]

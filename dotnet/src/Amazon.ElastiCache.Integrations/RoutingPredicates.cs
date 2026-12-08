@@ -82,9 +82,6 @@ internal sealed class RoutingPredicates
             throw new ElastiCacheIntegrationsConfigUnevaluableException("A cache config predicate must have a nonempty string expression.");
         }
 
-        var variables = entry.TryGetProperty("vars", out var vars) && vars.ValueKind == JsonValueKind.Object
-            ? ToMap(vars)
-            : new Dictionary<string, object>(StringComparer.Ordinal);
         var types = new Dictionary<string, Google.Api.Expr.V1Alpha1.Type>(StringComparer.Ordinal)
         {
             ["service"] = Decls.String,
@@ -94,9 +91,21 @@ internal sealed class RoutingPredicates
             ["headers"] = Decls.NewMapType(Decls.String, Decls.String),
             ["body"] = Decls.Dyn,
         };
+        var variables = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (entry.TryGetProperty("vars", out var vars) && vars.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in vars.EnumerateObject())
+            {
+                if (!types.ContainsKey(property.Name))
+                {
+                    variables[property.Name] = ToCelValue(property.Value);
+                }
+            }
+        }
+
         foreach (var name in variables.Keys)
         {
-            types[name] = Decls.Dyn;
+            types.Add(name, Decls.Dyn);
         }
 
         try
@@ -139,9 +148,9 @@ internal sealed class RoutingPredicates
         {
             try
             {
-                return Program.Execute<IVal>(name => Variables.TryGetValue(name, out var value)
+                return Program.Execute<IVal>(name => arguments.TryGetValue(name, out var value)
                     ? value
-                    : arguments.GetValueOrDefault(name)) is BoolT result && result.BooleanValue();
+                    : Variables.GetValueOrDefault(name)) is BoolT result && result.BooleanValue();
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
