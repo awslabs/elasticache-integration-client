@@ -415,6 +415,19 @@ export async function install<TClient extends InstallableClient>(
       "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
     );
   }
+  for (const [name, value] of [
+    ["endpoint", endpoint],
+    ["cacheName", cacheName],
+  ] as const) {
+    if (value === undefined || value === null || value === "") {
+      throw new ElastiCacheIntegrationsConfigError(`${name} is required`);
+    }
+    if (typeof value !== "string") {
+      throw new ElastiCacheIntegrationsConfigError(
+        `${name} must be a string, got ${typeName(value)}`,
+      );
+    }
+  }
   const configuration = resolveClientConfiguration(clientConfiguration);
   const caCertsPem = caCerts === undefined ? undefined : readCaCerts(caCerts);
   // botocore names a service by lowercasing its service id and hyphenating spaces; the cache's

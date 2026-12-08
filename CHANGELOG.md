@@ -11,6 +11,7 @@
 * Java: A request that sets its own credentials provider or credentials identity provider in `overrideConfiguration` now goes straight to DynamoDB, even when `fallbackDurationSeconds` is `0`. Before, the cache served it with the `DynamoDbClient`'s credentials, so a request whose credentials IAM denies could still read and change items ([#294](https://github.com/awslabs/elasticache-integration-client/pull/294))
 * Java: When a request times out and the client drops the connection, the requests queued behind it now fail with `ElastiCacheIntegrationsConnectionLost` instead of the timed-out request's timeout error. The SDK can now retry those queued writes according to its configured retry policy, as in Python and Node.js ([#291](https://github.com/awslabs/elasticache-integration-client/pull/291))
 * Node.js: An idle cache client no longer keeps the process running. The idle cache connection and the waits between reconnect attempts no longer hold the event loop open, so a script exits when its work finishes. In-flight requests still keep it running. Call `destroy()` to disconnect immediately ([#314](https://github.com/awslabs/elasticache-integration-client/pull/314))
+* Node.js and Python: `install()` now raises `ElastiCacheIntegrationsConfigError` for a missing, non-string or badly formatted endpoint or cache name, as Java does. Before, Node.js threw a raw `TypeError` for a missing endpoint ([#346](https://github.com/awslabs/elasticache-integration-client/pull/346))
 
 ## 1.0.0 (2026-11-17)
 

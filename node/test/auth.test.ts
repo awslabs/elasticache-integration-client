@@ -14,6 +14,7 @@ import {
   resolveAuthParams,
 } from "../src/auth.js";
 import { ElastiCacheIntegrationsConnector } from "../src/connection.js";
+import { ElastiCacheIntegrationsConfigError } from "../src/errors.js";
 
 const credentials = {
   accessKeyId: "AKIAIOSFODNN7EXAMPLE",
@@ -380,5 +381,18 @@ describe("buildCacheAuthProvider", () => {
         refreshAfterSeconds: 880,
       }),
     ).rejects.toThrow("refreshAfterSeconds");
+  });
+
+  it.each([
+    [{ cacheName: "bad name!" }, "'cacheName'"],
+    [{ cacheName: "my-cache", userId: "bad user!" }, "'userId'"],
+  ])("rejects a badly formatted %j with a config error", async (input, parameter) => {
+    const result = buildCacheAuthProvider({
+      ...input,
+      region: "us-east-1",
+      credentials: async () => credentials,
+    });
+    await expect(result).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
+    await expect(result).rejects.toThrow(`Invalid value for parameter ${parameter}`);
   });
 });

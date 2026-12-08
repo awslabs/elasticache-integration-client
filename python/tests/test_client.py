@@ -29,6 +29,7 @@ from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsConfigError,
     ElastiCacheIntegrationsError,
 )
+from aws_elasticache_integration_client.hooks import installed_handle
 
 # aws_elasticache_integration_client/__init__.py re-exports install(), and `aws_elasticache_integration_client.client` is also a submodule name —
 # so load the module object explicitly to patch its globals.
@@ -236,6 +237,31 @@ def test_client_rejects_clients_it_cannot_use(monkeypatch, sdk_client):
 
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         client_mod.install(client=sdk_client, endpoint="cache:6379", cache_name="c")
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("endpoint", None, "endpoint is required"),
+        ("endpoint", "", "endpoint is required"),
+        ("endpoint", 123, "endpoint must be a string, got int"),
+        ("cache_name", None, "cache_name is required"),
+        ("cache_name", "", "cache_name is required"),
+        ("cache_name", 123, "cache_name must be a string"),
+    ],
+)
+def test_client_rejects_an_unusable_endpoint_or_cache_name(monkeypatch, option, value, message):
+    sessions: list = []
+    monkeypatch.setattr(
+        client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: sessions.append(k)
+    )
+    sdk_client = _sdk_client()
+
+    with pytest.raises(ElastiCacheIntegrationsConfigError, match=message):
+        _call(sdk_client, **{option: value})
+
+    assert sessions == []
+    assert installed_handle(sdk_client) is None
 
 
 @pytest.mark.parametrize("requested,expected", [(None, 5000), (1250, 1250)])

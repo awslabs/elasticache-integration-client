@@ -194,6 +194,8 @@ try {
 }
 ```
 
+Before it connects, `install()` rejects with `ElastiCacheIntegrationsConfigError`, which extends `ElastiCacheIntegrationsError`, when an option is missing or not usable, such as an unset `endpoint` or `cacheName`.
+
 ## Authentication
 
 The client signs in to the cache with an IAM authentication token, using the region and credentials of the client you pass to `install()`. See the [Configuration example](#example) for a client with its own credentials. The cache is accessed as the same identity as your DynamoDB requests, and credential rotation (SSO, assumed roles, container and instance credentials) keeps working.
