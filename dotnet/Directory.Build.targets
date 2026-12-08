@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' == 'true' and '$(ArtifactsPath)' != ''">
+    <!-- The SDK maps the repository root. Also map generated sources when
+         the build places them in a separate artifacts directory. -->
+    <PathMap>$(ArtifactsPath)=/_/artifacts,$(PathMap)</PathMap>
+  </PropertyGroup>
+</Project>
