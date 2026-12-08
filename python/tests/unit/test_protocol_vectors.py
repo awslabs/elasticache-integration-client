@@ -32,7 +32,7 @@ from aws_elasticache_integration_client.resp import decode_resp, encode_resp
 pytestmark = pytest.mark.alignment
 
 VECTORS = json.loads(
-    (Path(__file__).parents[2] / "shared" / "protocol-vectors.json").read_text(encoding="utf-8")
+    (Path(__file__).parents[3] / "shared" / "protocol-vectors.json").read_text(encoding="utf-8")
 )
 
 ERRORS = {

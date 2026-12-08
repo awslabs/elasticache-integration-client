@@ -25,7 +25,12 @@
   `.github/workflows/alignment-ci.yml` and excludes them from the client CI
   workflows. The release workflows still run them before publishing.
 - `README.md`: repository-wide overview and client scope.
-- `.github/workflows/`: CI contracts for each client.
+- `.github/workflows/`: CI contracts for each client. `live-ci.yml` runs the
+  tests tagged `live` against a real cache and DynamoDB table on a self-hosted
+  runner. It runs on pushes to `main` and `release-*` and on demand. On a pull
+  request from a branch in this repository it waits until a maintainer approves
+  the `AWS_ACTIONS_PR` environment. Pull requests from forks skip it. The `ci`
+  aggregate does not need it. Only Python has live tests so far.
 
 ## Source of truth
 

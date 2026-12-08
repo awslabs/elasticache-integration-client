@@ -26,9 +26,19 @@ From `python/`:
 python -m pytest                       # run the whole suite (coverage is reported automatically)
 python -m pytest -q                    # quieter output
 python -m pytest --no-cov              # skip coverage for a faster inner loop
-python -m pytest --no-cov tests/test_protocol.py              # one file
-python -m pytest --no-cov tests/test_connection.py            # connector unit + integration tests
+python -m pytest --no-cov tests/unit/test_protocol.py         # one file
+python -m pytest --no-cov tests/unit/test_connection.py       # connector unit + integration tests
 ```
+
+## Layout
+
+- `tests/unit/` holds every hermetic test, including the end-to-end test against the in-process
+  mock cache. These tests need no AWS account or network.
+- `tests/integ/` holds the live tests, which run against a real ElastiCache Serverless cache and
+  DynamoDB table. Each test module there sets `pytestmark = pytest.mark.live`, and
+  `tests/integ/conftest.py` provides the `settings`, `origin`, `cached` and `items` fixtures.
+  See [Live tests](#live-tests).
+- `tests/mock.py` holds the test doubles that the unit tests import.
 
 Coverage (`--cov=aws_elasticache_integration_client --cov-report=term-missing`) is enabled by default via `pyproject.toml`,
 and the run fails if combined line and branch coverage drops below `fail_under` in
@@ -37,15 +47,17 @@ when running individual files.
 
 ### Fast loop vs. end-to-end
 
-Most tests are fast and hermetic. The end-to-end test lives in `tests/test_ddb.py`; it always runs
+Most tests are fast and hermetic. The end-to-end test lives in `tests/unit/test_ddb.py`; it always runs
 (no optional dependency to skip on).
 
 ```bash
-python -m pytest --ignore=tests/test_ddb.py   # everything except the e2e
-python -m pytest tests/test_ddb.py            # just the end-to-end test
+python -m pytest --ignore=tests/unit/test_ddb.py   # everything except the e2e
+python -m pytest tests/unit/test_ddb.py            # just the end-to-end test
 ```
 
 ## What the tests cover
+
+The files below are in `tests/unit/`.
 
 | File | Kind | Covers |
 |---|---|---|
@@ -85,3 +97,27 @@ actual transport + protocol framing together:
 - The transport is pure stdlib, so there is no optional dependency — the e2e always runs.
 
 > Note: `tests/mock.py` is an import-only module of test doubles (no test cases).
+
+## Live tests
+
+The live tests in `tests/integ/` run against a real cache and table:
+
+| File | Covers |
+|---|---|
+| `test_reads.py` | GetItem cache hits, concurrent reads, Query, a 380 KB binary item, BatchGetItem and Scan |
+| `test_writes.py` | PutItem, DeleteItem and BatchWriteItem reach DynamoDB |
+| `test_errors.py` | a DynamoDB error reaches the caller |
+
+The `items` fixture gives each test its own ID prefix and deletes that test's items when the test
+ends. The `settings` fixture reads the `ELASTICACHE_*` variables, whose names match `.env.example`.
+
+```bash
+python -m pytest -m live --no-cov    # needs AWS credentials and the ELASTICACHE_* variables
+```
+
+When the cache is reachable only through a tunnel, such as an SSM port forward, set
+`ELASTICACHE_TUNNEL_HOST` to the tunnel's local address, for example `127.0.0.1`. The tests then
+resolve only the cache host to the tunnel, so TLS still checks the cache's name.
+
+Without `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME`, a plain `python -m pytest` skips the
+live tests and `-m live` fails. See `python/DEVELOPER.md` for every variable.
