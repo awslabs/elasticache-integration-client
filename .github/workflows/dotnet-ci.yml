@@ -6,26 +6,78 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: dotnet
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
 jobs:
-  verify:
+  test:
+    name: .NET ${{ matrix.runtime }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: dotnet
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      DOTNET_NOLOGO: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [8, 10]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: dotnet/global.json
-      - run: dotnet restore
-      - run: dotnet format --verify-no-changes --no-restore
+          dotnet-version: ${{ matrix.runtime == 10 && '10.0.x' || '' }}
+      - run: dotnet restore --locked-mode
       - run: dotnet build -c Release -warnaserror --no-restore
-      - run: >-
+      - name: Run unit tests on the selected runtime
+        shell: pwsh
+        env:
+          RUNTIME_MAJOR: ${{ matrix.runtime }}
+        run: |
+          $runtime = dotnet --list-runtimes | ForEach-Object {
+            if ($_ -match "^Microsoft\.NETCore\.App ($env:RUNTIME_MAJOR\.\d+\.\d+) ") {
+              [version]$Matches[1]
+            }
+          } | Sort-Object -Descending | Select-Object -First 1
+          if (!$runtime) {
+            throw ".NET $env:RUNTIME_MAJOR runtime is missing."
+          }
+
+          # Run the same net8.0 test assembly on each runtime, without implicit roll-forward.
+          $assembly = "test/Amazon.ElastiCache.Integrations.Tests/bin/Release/net8.0/Amazon.ElastiCache.Integrations.Tests.dll"
+          $results = Join-Path $env:RUNNER_TEMP "unit-results.xml"
+          dotnet exec --fx-version "$runtime" $assembly -trait- Category=alignment -result-xml $results
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $report = [xml](Get-Content -Raw $results)
+          if ([int]$report.assemblies.assembly.total -lt 1) {
+            throw "No unit tests ran."
+          }
+
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: dotnet/global.json
+      - run: dotnet restore --locked-mode
+      - name: Check formatting
+        run: dotnet format --verify-no-changes --no-restore
+      - name: Compile with analyzers and warnings as errors
+        run: dotnet build -c Release -warnaserror --no-restore
+      - name: Enforce library coverage
+        run: >-
           dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment'
+          -p:CollectCoverage=true
           -- RunConfiguration.TreatNoTestsAsError=true
+      - name: Validate NuGet contents, reproducibility and clean install
+        run: python3 test/verify_package.py
