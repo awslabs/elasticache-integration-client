@@ -20,6 +20,7 @@ Two further suites run in CI:
 
 - The compatibility jobs in `.github/workflows/compat.yml`, which run the tests against the newest dependencies and against the oldest `@aws-sdk/*` and `@smithy/*` versions `package.json` allows.
 - The cross-client alignment tests, `test/protocol-vectors.test.ts` and `test/sdk-request-cases.test.ts`, which run the fixtures in `shared/` that every client must agree on.
+- The live tests in `test/integ/`, which run against a real ElastiCache Serverless cache and DynamoDB table. They need AWS credentials and the `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` variables from `.env.example`, and they read `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_CA_CERT`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION` when set. Without the two required variables, `npm test` skips them, and `npm run test:live` fails. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the client CI workflow excludes them with `--exclude 'test/integ/**'`.
 
 ## How the client works
 
@@ -70,7 +71,11 @@ How a failed cache request reaches the SDK:
 
 `destroy()` detaches the cache before the SDK's own teardown, rejects in-flight cache requests without passing them to the origin, stops reconnecting, closes the IAM token manager and is safe to repeat. `install()` resolves only after authentication, the session and the middleware are in place; on failure it releases only what it opened and never destroys the caller's client.
 
-## Live DynamoDB E2E example
+## Live DynamoDB example
+
+`examples/local-e2e.mjs` shows the client serving a DynamoDB read from a live cache. It writes one
+item, reads it through the cache, deletes it from DynamoDB, and reads it again from the cache.
+The full set of live scenarios is in `test/integ/`. Run them with `npm run test:live`.
 
 Copy the repository-root [`.env.example`](../.env.example) to `.env` and fill it in,
 then run from `node/`:
@@ -80,13 +85,10 @@ npm ci
 npm run example:local-e2e
 ```
 
-The example loads the repository-root `.env` and runs its scenarios against the cache.
-Each run uses a freshly generated item ID so the first ElastiCache Integrations read is a cache
-miss; set `ELASTICACHE_ITEM_ID` only to pin one ID. Supported overrides include
-`ELASTICACHE_CACHE_HOST`, `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_NAME`,
-`ELASTICACHE_TUNNEL_HOST`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_CA_CERT`,
-`ELASTICACHE_REQUEST_TIMEOUT_SECONDS`, `AWS_REGION` (default `us-east-1`),
-`ELASTICACHE_TABLE_NAME`, and `ELASTICACHE_CONCURRENCY`.
+The example loads the repository-root `.env`. It needs `ELASTICACHE_CACHE_HOST` and
+`ELASTICACHE_CACHE_NAME`. It also reads `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`,
+`ELASTICACHE_CA_CERT`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION`
+(default `us-east-1`).
 
 ## Releasing
 

@@ -31,8 +31,7 @@
   requests trigger `pull_request_target`, so the workflow file comes from `main`
   and a change to it takes effect only after it merges. The runner's pre-job
   hook fails every job except `live-ci.yml` on `main` or `release-*`. The `ci`
-  aggregate does not need it.
-  Only Python has live tests so far.
+  aggregate does not need it. Python and Node have live tests.
 
 ## Source of truth
 

@@ -1,6 +1,6 @@
 name: Live CI
 
-# Runs the tests marked `live` against a live ElastiCache Serverless cache and DynamoDB table, on
+# Runs each client's live tests against a live ElastiCache Serverless cache and DynamoDB table, on
 # a self-hosted runner in the cache's VPC.
 #
 # Pushes to main and release branches and manual runs use the AWS_ACTIONS environment. Pull
@@ -19,12 +19,14 @@ on:
   push:
     branches: [main, "release-*"]
     paths:
+      - node/**
       - python/**
       - .github/workflows/live-ci.yml
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
+      - node/**
       - python/**
       - .github/workflows/live-ci.yml
   workflow_dispatch:
@@ -97,4 +99,60 @@ jobs:
         with:
           name: test-results-live-python
           path: python/test-results-live.xml
+          retention-days: 7
+
+  node:
+    name: node
+    # Skips pull requests from forks, which get no OIDC token.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, eic-live]
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'pull_request' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: node
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
+      ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
+      ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.LIVE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # `test:live` makes a missing variable fail the run instead of skipping the tests.
+      - name: Run live tests
+        run: >-
+          npm run test:live --
+          --reporter=default --reporter=junit --outputFile.junit=test-results-live.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-live-node
+          path: node/test-results-live.xml
           retention-days: 7

@@ -27,6 +27,10 @@
 - Run static checks with:
   `npm run format:check && npm run lint && npm run typecheck`.
 - Run the complete local gate with `npm run verify`.
+- `npm run test:live` runs the live tests in `test/integ/`. It needs a real
+  ElastiCache cache, a DynamoDB table, and AWS credentials. `npm test` skips
+  them without `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME`. Do not
+  run `npm run test:live` unless you have a cache.
 - Run `npm run pack:smoke` for changes to package metadata, exports, builds, or
   published contents.
 - Prefer targeted formatting such as `npx prettier --write <paths>` over the
@@ -36,8 +40,9 @@
 
 CI runs formatting, linting, typechecking,
 `npm test`, and package smoke checks as separate steps. CI leaves out the two
-alignment test files, which run in `alignment-ci.yml`. `npm run verify` runs
-the same checks plus the alignment tests.
+alignment test files, which run in `alignment-ci.yml`, and `test/integ/`, which
+runs in `live-ci.yml`. `npm run verify` runs the same checks plus the alignment
+tests. It skips `test/integ/` unless the cache variables are set.
 
 ## Repository contracts
 
