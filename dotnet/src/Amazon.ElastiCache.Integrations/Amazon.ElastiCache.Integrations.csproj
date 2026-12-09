@@ -3,6 +3,15 @@
   <PropertyGroup>
     <RootNamespace>Amazon.ElastiCache.Integrations</RootNamespace>
     <AssemblyName>Amazon.ElastiCache.Integrations</AssemblyName>
+    <VersionPrefix>0.0.1</VersionPrefix>
+    <VersionSuffix>preview</VersionSuffix>
+    <Authors>Amazon Web Services</Authors>
+    <Description>Amazon ElastiCache Integrations for the AWS SDK for .NET.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryUrl>https://github.com/awslabs/elasticache-integration-client</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,6 +22,10 @@
     <PackageReference Include="AWSSDK.Core" />
     <PackageReference Include="AWSSDK.DynamoDBv2" />
     <PackageReference Include="Cel.NET" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md;../../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>
 
 </Project>

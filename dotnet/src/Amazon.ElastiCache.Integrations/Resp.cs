@@ -298,7 +298,7 @@ internal static class RespDecoder
             case (byte)'$':
                 return TryReadBlob(ref reader, ParseLong(line, "length"), out value);
             case (byte)'%':
-                return TryReadMap(ref reader, depth, ParseCount(line, 2), out value);
+                return TryReadMap(ref reader, depth, ValidateCount(ParseLong(line, "length"), 2), out value);
             default:
                 return TryReadAggregate(ref reader, prefix, depth, line, out value);
         }
@@ -339,13 +339,16 @@ internal static class RespDecoder
         ref SequenceReader<byte> reader, byte prefix, int depth, ReadOnlySpan<byte> line, [NotNullWhen(true)] out RespValue? value)
     {
         value = null;
-        if (line.SequenceEqual("-1"u8))
+        bool isPush = prefix == '>';
+        var length = ParseLong(line, "length");
+        if (!isPush && length == -1)
         {
-            value = prefix == '*' ? RespNull.Instance : new RespPush([]);
+            value = RespNull.Instance;
             return true;
         }
 
-        var count = ParseCount(line, 1);
+        // Zero and negative counts yield empty aggregates after the null array case.
+        var count = ValidateCount(Math.Max(0, length), 1);
         var items = new List<RespValue>(Math.Min(count, 1024));
         for (var i = 0; i < count; i++)
         {
@@ -357,7 +360,7 @@ internal static class RespDecoder
             items.Add(item);
         }
 
-        value = prefix == '*' ? new RespArray(items) : new RespPush(items);
+        value = isPush ? new RespPush(items) : new RespArray(items);
         return true;
     }
 
@@ -385,13 +388,10 @@ internal static class RespDecoder
         return space < 0 ? new RespError(text, string.Empty) : new RespError(text[..space], text[(space + 1)..]);
     }
 
-    private static int ParseCount(ReadOnlySpan<byte> line, int itemsPerEntry)
-    {
-        var count = ParseLong(line, "length");
-        return count >= 0 && count <= Array.MaxLength / itemsPerEntry
+    private static int ValidateCount(long count, int itemsPerEntry) =>
+        count >= 0 && count <= Array.MaxLength / itemsPerEntry
             ? (int)count
             : throw Corrupt($"Malformed RESP length {count}");
-    }
 
     private static long ParseLong(ReadOnlySpan<byte> line, string what) =>
         Utf8Parser.TryParse(line, out long n, out var consumed) && consumed == line.Length

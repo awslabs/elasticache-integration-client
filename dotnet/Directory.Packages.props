@@ -3,6 +3,7 @@
     <PackageVersion Include="AWSSDK.Core" Version="4.0.102.11" />
     <PackageVersion Include="AWSSDK.DynamoDBv2" Version="4.0.107.3" />
     <PackageVersion Include="Cel.NET" Version="2.3.1" />
+    <PackageVersion Include="coverlet.msbuild" Version="6.0.4" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.2" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />

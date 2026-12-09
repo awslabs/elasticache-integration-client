@@ -179,6 +179,21 @@
   ],
   "decode": [
     {
+      "name": "resp_null_push",
+      "reply": ">-1\r\n",
+      "resp": "empty_push"
+    },
+    {
+      "name": "resp_negative_push_count",
+      "reply": ">-2\r\n",
+      "resp": "empty_push"
+    },
+    {
+      "name": "resp_negative_array_count",
+      "reply": "*-2\r\n",
+      "resp": "empty_array"
+    },
+    {
       "name": "response_ok",
       "command": "aws.request",
       "reply": "*3\r\n:200\r\n$51\r\ncontent-type:application/x-amz-json-1.0\nx-cache:hit\r\n$11\r\n{\"Item\":{}}\r\n",

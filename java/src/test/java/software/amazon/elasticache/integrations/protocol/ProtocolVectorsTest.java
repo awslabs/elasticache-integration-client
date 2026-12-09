@@ -38,12 +38,11 @@ import software.amazon.elasticache.integrations.model.ElastiCacheIntegrationsRes
 import software.amazon.elasticache.integrations.model.RequestMetadata;
 import software.amazon.elasticache.integrations.model.ResolvedConfig;
 import software.amazon.elasticache.integrations.resp.DecodeResult;
+import software.amazon.elasticache.integrations.resp.RespArray;
 import software.amazon.elasticache.integrations.resp.RespCodec;
+import software.amazon.elasticache.integrations.resp.RespPush;
 
-/**
- * Runs the cross-client wire vectors in shared/protocol-vectors.json. Python and Node run the same
- * file, so a client that drifts from the shared bytes fails its own gate.
- */
+/** Runs the cross-client wire vectors in shared/protocol-vectors.json. */
 @Tag("alignment")
 class ProtocolVectorsTest {
 
@@ -120,6 +119,10 @@ class ProtocolVectorsTest {
             }
         }
         for (JsonNode vector : vectors.get("decode")) {
+            if (vector.has("resp")) {
+                assertEquals(keys("name", "reply", "resp"), keys(vector));
+                continue;
+            }
             Set<String> outcome = keys(vector);
             outcome.removeAll(keys("command", "name", "reply"));
             assertTrue(
@@ -213,6 +216,16 @@ class ProtocolVectorsTest {
         byte[] replyBytes = utf8(vector.get("reply").asText());
         DecodeResult decoded = RespCodec.decode(replyBytes);
         assertEquals(replyBytes.length, decoded.getPosition());
+        if (vector.has("resp")) {
+            String resp = vector.get("resp").asText();
+            if (resp.equals("empty_array")) {
+                assertEquals(new RespArray(Collections.emptyList()), decoded.getValue());
+            } else {
+                assertEquals("empty_push", resp);
+                assertEquals(new RespPush(Collections.emptyList()), decoded.getValue());
+            }
+            return;
+        }
         boolean isRequest = vector.get("command").asText().equals("aws.request");
 
         if (vector.has("error")) {

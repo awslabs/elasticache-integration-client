@@ -43,8 +43,8 @@ Run commands from the client directory they apply to:
 - Java: use focused Gradle tests when appropriate and `./gradlew build` for the
   complete local gate. Gradle must run on JDK 21. Use `./gradlew spotlessApply`
   to fix formatting.
-- .NET: use `dotnet format --verify-no-changes`, `dotnet build -warnaserror`
-  and `dotnet test` for the complete local gate.
+- .NET: follow the [validation commands](dotnet/README.md#validation) for the
+  complete local gate.
 - Python: use focused pytest tests when appropriate and `python -m pytest` for
   the complete local gate.
 - Repository: run `scripts/check-denylist.sh < <path>` from any directory.

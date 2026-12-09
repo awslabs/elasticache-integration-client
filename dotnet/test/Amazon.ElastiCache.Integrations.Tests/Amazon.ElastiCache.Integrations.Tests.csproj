@@ -6,7 +6,21 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(CollectCoverage)' == 'true'">
+    <Include>[Amazon.ElastiCache.Integrations]*</Include>
+    <CoverletOutputFormat>cobertura</CoverletOutputFormat>
+    <CoverletOutput>$(MSBuildProjectDirectory)/TestResults/coverage/</CoverletOutput>
+    <!-- Rounded down from the unit baseline of 97.64% line and 93.70% branch coverage. -->
+    <ThresholdType>line,branch</ThresholdType>
+    <Threshold>95,90</Threshold>
+  </PropertyGroup>
+
   <ItemGroup>
+    <!-- Tests use these SDK APIs directly. Dependabot refreshes this lockfile
+         when it can see the packages here as well as in the library. -->
+    <PackageReference Include="AWSSDK.Core" />
+    <PackageReference Include="AWSSDK.DynamoDBv2" />
+    <PackageReference Include="coverlet.msbuild" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" />
