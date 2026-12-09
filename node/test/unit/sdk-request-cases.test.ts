@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import * as dynamodb from "@aws-sdk/client-dynamodb";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { install } from "../src/index.js";
-import { MockCache } from "./mock-cache.js";
+import { install } from "../../src/index.js";
+import { MockCache } from "../mock-cache.js";
 
-const CA_CERTS = fileURLToPath(new URL("./fixtures/tls/localhost.crt", import.meta.url));
+const CA_CERTS = fileURLToPath(new URL("../fixtures/tls/localhost.crt", import.meta.url));
 
 // Cross-client SDK request cases. Each case goes through the real AWS SDK into the mock cache.
 // Python and Java run the same file through their own SDKs, so a client whose adapter builds a
@@ -37,7 +37,7 @@ const ACCEPTED_HEADER_DIFFERENCES = {
 };
 
 const CASES = JSON.parse(
-  readFileSync(new URL("../../shared/sdk-request-cases.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../../shared/sdk-request-cases.json", import.meta.url), "utf8"),
 ) as { config: Record<string, unknown>; excluded_headers: string[]; cases: SdkRequestCase[] };
 
 type Command = new (

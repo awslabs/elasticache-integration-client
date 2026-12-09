@@ -10,8 +10,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ElastiCacheIntegrationsError } from "../src/errors.js";
-import { Refresher } from "../src/refresh.js";
+import { ElastiCacheIntegrationsError } from "../../src/errors.js";
+import { Refresher } from "../../src/refresh.js";
 
 /** Captured delays passed to setTimeout, in milliseconds. */
 function trackDelays(): number[] {

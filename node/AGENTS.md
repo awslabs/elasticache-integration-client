@@ -10,7 +10,8 @@
 ## Layout
 
 - `src/`: production TypeScript modules.
-- `test/`: Vitest tests organized by production concern.
+- `test/unit/`: hermetic Vitest tests organized by production concern.
+- `test/integ/`: live tests that need a real cache. See Validation.
 - `test/mock-cache.ts`: reusable local plaintext/TLS ElastiCacheIntegrations mock.
 - `scripts/`: build, cleanup, release version
   stamping, and package smoke-test tooling.
@@ -23,7 +24,7 @@
 - Use `npm ci` for a clean, CI-like install. Use `npm install` only when
   intentionally changing dependencies.
 - Run focused tests first when appropriate:
-  `npx vitest run test/<file>.test.ts`.
+  `npx vitest run test/unit/<file>.test.ts`.
 - Run static checks with:
   `npm run format:check && npm run lint && npm run typecheck`.
 - Run the complete local gate with `npm run verify`.
@@ -178,7 +179,7 @@ Normal AWS SDK retry and deserialization behavior remains in scope.
 - TLS and certificate verification are enabled by default. `verify: false`
   (TLS without certificate verification) is for local or test endpoints only.
   Tests that send traffic through `install()` use the TLS mock cache with the
-  localhost fixture as `caCerts`; `test/client.test.ts` tests `install()` with
+  localhost fixture as `caCerts`; `test/unit/client.test.ts` tests `install()` with
   mocked connection and session modules. Plaintext (`tls: false`) is reachable
   only by constructing the connector directly in tests.
 - Never log or commit AWS credentials, IAM tokens, authorization headers, or

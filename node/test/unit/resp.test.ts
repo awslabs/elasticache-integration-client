@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   ElastiCacheIntegrationsError,
   ElastiCacheIntegrationsProtocolError,
-} from "../src/errors.js";
+} from "../../src/errors.js";
 import {
   decodeResp,
   encodeResp,
@@ -15,7 +15,7 @@ import {
   RespError,
   RespPush,
   type RespValue,
-} from "../src/resp.js";
+} from "../../src/resp.js";
 
 const CRLF = "\r\n";
 

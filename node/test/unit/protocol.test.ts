@@ -8,13 +8,13 @@ import {
   ElastiCacheIntegrationsOverridesRejected,
   ElastiCacheIntegrationsProtocolError,
   ElastiCacheIntegrationsRejectedError,
-} from "../src/errors.js";
+} from "../../src/errors.js";
 import {
   ElastiCacheIntegrationsRequest,
   ElastiCacheIntegrationsResponse,
   RequestMetadata,
   ResolvedConfig,
-} from "../src/models.js";
+} from "../../src/models.js";
 import {
   CONFIG_COMMAND,
   REQUEST_COMMAND,
@@ -26,8 +26,8 @@ import {
   PROTOCOL_VERSION,
   serializeConfig,
   serializeRequest,
-} from "../src/protocol.js";
-import { RespError } from "../src/resp.js";
+} from "../../src/protocol.js";
+import { RespError } from "../../src/resp.js";
 
 describe("ElastiCacheIntegrations protocol", () => {
   it("serializes an empty config override compactly", () => {

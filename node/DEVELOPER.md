@@ -19,7 +19,7 @@ The build emits ESM and CommonJS outputs with TypeScript declarations for both.
 Two further suites run in CI:
 
 - The compatibility jobs in `.github/workflows/compat.yml`, which run the tests against the newest dependencies and against the oldest `@aws-sdk/*` and `@smithy/*` versions `package.json` allows.
-- The cross-client alignment tests, `test/protocol-vectors.test.ts` and `test/sdk-request-cases.test.ts`, which run the fixtures in `shared/` that every client must agree on.
+- The cross-client alignment tests, `test/unit/protocol-vectors.test.ts` and `test/unit/sdk-request-cases.test.ts`, which run the fixtures in `shared/` that every client must agree on.
 - The live tests in `test/integ/`, which run against a real ElastiCache Serverless cache and DynamoDB table. They need AWS credentials and the `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` variables from `.env.example`, and they read `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_CA_CERT`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION` when set. Without the two required variables, `npm test` skips them, and `npm run test:live` fails. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the client CI workflow excludes them with `--exclude 'test/integ/**'`.
 
 ## How the client works
