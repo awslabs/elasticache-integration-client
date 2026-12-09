@@ -119,6 +119,22 @@ dependencies {
     add(examplesSourceSet.runtimeOnlyConfigurationName, "org.slf4j:slf4j-nop:2.0.20")
 }
 
+// The live tests run against a real cache and DynamoDB table, so only `liveTest` runs them.
+// `test` and `build` never see this source set, but `check` compiles it.
+val liveTestSourceSet = sourceSets.create("liveTest") {
+    java.srcDir("src/liveTest/java")
+    compileClasspath += sourceSets.main.get().output + configurations.runtimeClasspath.get()
+    // The examples output carries TunnelResolverProvider and its META-INF/services entry.
+    runtimeClasspath += output + compileClasspath + examplesSourceSet.runtimeClasspath
+}
+
+dependencies {
+    add(liveTestSourceSet.implementationConfigurationName, platform("software.amazon.awssdk:bom:${providers.gradleProperty("awsSdkVersion").getOrElse("2.55.6")}"))
+    add(liveTestSourceSet.implementationConfigurationName, "software.amazon.awssdk:dynamodb")
+    add(liveTestSourceSet.implementationConfigurationName, "org.junit.jupiter:junit-jupiter:5.14.5")
+    add(liveTestSourceSet.runtimeOnlyConfigurationName, "org.junit.platform:junit-platform-launcher")
+}
+
 fun parseEnvLines(text: String): Map<String, String> =
     text.lineSequence()
         .map { it.trim() }
@@ -159,16 +175,16 @@ fun registerE2eExample(name: String, mainClassName: String, taskDescription: Str
 registerE2eExample(
     "runLocalE2eExample",
     "software.amazon.elasticache.integrations.examples.LocalE2e",
-    "Runs the live ElastiCache Integrations DynamoDB E2E scenarios with the sync client.",
+    "Runs the live ElastiCache Integrations DynamoDB example with the sync client.",
 )
 registerE2eExample(
     "runLocalE2eAsyncExample",
     "software.amazon.elasticache.integrations.examples.LocalE2eAsync",
-    "Runs the live ElastiCache Integrations DynamoDB E2E scenarios with the async client.",
+    "Runs the live ElastiCache Integrations DynamoDB example with the async client.",
 )
 
 tasks.named("check") {
-    dependsOn(examplesSourceSet.classesTaskName)
+    dependsOn(examplesSourceSet.classesTaskName, liveTestSourceSet.classesTaskName)
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -203,6 +219,10 @@ tasks.named<JavaCompile>(examplesSourceSet.compileJavaTaskName) {
     options.release.set(21)
 }
 
+tasks.named<JavaCompile>(liveTestSourceSet.compileJavaTaskName) {
+    options.release.set(21)
+}
+
 // Gradle itself runs on JDK 21. Pass -PtestJavaVersion=<n> to run the tests on another
 // installed JDK, which is how CI covers every supported Java version.
 val testJavaVersion = providers.gradleProperty("testJavaVersion")
@@ -223,6 +243,41 @@ tasks.test {
         })
     }
     finalizedBy(tasks.jacocoTestReport)
+}
+
+// Runs the tests tagged "live" against a real ElastiCache cache and DynamoDB table. A missing
+// ELASTICACHE_CACHE_HOST or ELASTICACHE_CACHE_NAME fails the run. See DEVELOPER.md.
+tasks.register<Test>("liveTest") {
+    group = "verification"
+    description = "Runs the live tests against a real ElastiCache cache and DynamoDB table."
+    testClassesDirs = liveTestSourceSet.output.classesDirs
+    classpath = liveTestSourceSet.runtimeClasspath
+    useJUnitPlatform {
+        includeTags("live")
+    }
+    // TunnelResolverProvider uses the JDK 18+ resolver SPI.
+    javaLauncher.set(javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    })
+    // Running this task means the caller expects a cache, so a missing variable fails the build
+    // with one message. LiveSettings makes the same check for runs outside Gradle.
+    doFirst {
+        val missing = listOf("ELASTICACHE_CACHE_HOST", "ELASTICACHE_CACHE_NAME")
+            .filter { System.getenv(it).isNullOrEmpty() }
+        if (missing.isNotEmpty()) {
+            throw GradleException("set ${missing.joinToString(" and ")} to run the live tests")
+        }
+    }
+    // The result depends on the cache, not on the inputs Gradle can see.
+    outputs.upToDateWhen { false }
+    // The live tests alone cannot reach the coverage gate.
+    extensions.configure<JacocoTaskExtension> {
+        isEnabled = false
+    }
+    testLogging {
+        events("failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.SHORT
+    }
 }
 
 tasks.jacocoTestReport {
