@@ -168,12 +168,45 @@ jobs:
         with:
           build-root-directory: java
 
+  # GitHub's static NuGet scanner cannot resolve central PackageReference
+  # versions. Submit the committed lockfiles without running an MSBuild restore
+  # in the job that has write access.
+  dotnet-dependency-graph:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Read resolved NuGet dependencies
+        id: nuget-snapshot
+        # A PR branch can predate the committed NuGet lockfiles.
+        if: hashFiles('dotnet/**/packages.lock.json') != ''
+        env:
+          # Dependency review compares the PR head. The checkout and snapshot
+          # must describe the same revision.
+          SNAPSHOT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SNAPSHOT_REF: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
+        run: python3 dotnet/test/dependency_snapshot.py > "$RUNNER_TEMP/nuget-snapshot.json"
+      - name: Submit NuGet dependency graph
+        if: steps.nuget-snapshot.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input "$RUNNER_TEMP/nuget-snapshot.json"
+
   # Fail pull requests that add a dependency with a known high or critical
   # vulnerability. Dependabot alerts still report lower severities.
   dependency-review:
     # Still runs when a fork pull request skips the graph submission.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.java-dependency-graph.result != 'failure' }}
-    needs: java-dependency-graph
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      needs.java-dependency-graph.result != 'failure' &&
+      needs.dotnet-dependency-graph.result != 'failure'
+    needs: [java-dependency-graph, dotnet-dependency-graph]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -186,14 +219,14 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
-          # GitHub processes the submitted Gradle graph asynchronously.
+          # GitHub processes submitted dependency graphs asynchronously.
           retry-on-snapshot-warnings: true
           retry-on-snapshot-warnings-timeout: 300
 
   # Stable aggregate check for branch protection.
   ci:
     if: always()
-    needs: [changes, license-headers, python, java, node, dotnet, alignment, java-dependency-graph, dependency-review]
+    needs: [changes, license-headers, python, java, node, dotnet, alignment, java-dependency-graph, dotnet-dependency-graph, dependency-review]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
