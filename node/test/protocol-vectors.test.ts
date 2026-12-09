@@ -18,10 +18,9 @@ import {
   serializeConfig,
   serializeRequest,
 } from "../src/protocol.js";
-import { decodeResp, encodeResp } from "../src/resp.js";
+import { decodeResp, encodeResp, RespPush } from "../src/resp.js";
 
-// Cross-client wire vectors. Python and Java run the same file, so a client that drifts from the
-// shared bytes fails its own gate.
+// Cross-client wire vectors shared by all four clients.
 interface EncodeVector {
   name: string;
   request?: {
@@ -36,7 +35,7 @@ interface EncodeVector {
   frame: string;
 }
 
-interface DecodeVector {
+interface DecodeReplyVector {
   name: string;
   command: "aws.request" | "aws.config";
   reply: string;
@@ -45,6 +44,9 @@ interface DecodeVector {
   error?: keyof typeof ERRORS;
   code?: string;
 }
+
+type DecodeVector =
+  DecodeReplyVector | { name: string; reply: string; resp: "empty_push" | "empty_array" };
 
 const VECTORS = JSON.parse(
   readFileSync(new URL("../../shared/protocol-vectors.json", import.meta.url), "utf8"),
@@ -113,6 +115,15 @@ function assertDecodes(vector: DecodeVector): void {
   const replyBytes = Buffer.from(vector.reply, "utf8");
   const [reply, consumed] = decodeResp(replyBytes);
   expect(consumed).toBe(replyBytes.length);
+  if ("resp" in vector) {
+    if (vector.resp === "empty_array") {
+      expect(reply).toStrictEqual([]);
+    } else {
+      expect(vector.resp).toBe("empty_push");
+      expect(reply).toStrictEqual(new RespPush([]));
+    }
+    return;
+  }
   const parse = vector.command === "aws.request" ? parseRequestResponse : parseConfigResponse;
 
   if (vector.error) {
@@ -174,6 +185,10 @@ describe("shared protocol vectors", () => {
       }
     }
     for (const vector of VECTORS.decode) {
+      if ("resp" in vector) {
+        expect(keys(vector)).toBe("name,reply,resp");
+        continue;
+      }
       const outcome = Object.keys(vector)
         .filter((key) => !["name", "command", "reply"].includes(key))
         .sort()

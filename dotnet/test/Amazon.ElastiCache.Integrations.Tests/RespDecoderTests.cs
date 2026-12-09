@@ -85,6 +85,7 @@ public class RespDecoderTests
         { "- lone\r\n", new RespError("", "lone") },
         { ">0\r\n", new RespPush([]) },
         { ">-1\r\n", new RespPush([]) },
+        { ">-2\r\n", new RespPush([]) },
     };
 
     [Theory]
@@ -128,8 +129,6 @@ public class RespDecoderTests
         "$-2\r\n",
         "$?\r\n",
         "$3\r\nabcde",
-        "*-2\r\n",
-        ">-2\r\n",
         "%-1\r\n",
         "*2147483648\r\n",
         "%1073741824\r\n",

@@ -51,7 +51,7 @@ public class ProtocolVectorTests
         {
             Assert.Contains(SharedFixtures.Keys(vector), new[]
             {
-                "command,name,reply,response", "command,config,name,reply", "command,error,name,reply", "code,command,error,name,reply",
+                "command,name,reply,response", "command,config,name,reply", "command,error,name,reply", "code,command,error,name,reply", "name,reply,resp",
             });
             if (vector.TryGetProperty("response", out var response))
             {
@@ -113,6 +113,20 @@ public class ProtocolVectorTests
         var buffer = new ReadOnlySequence<byte>(Encoding.UTF8.GetBytes(vector.GetProperty("reply").GetString()!));
         Assert.True(RespDecoder.TryDecode(ref buffer, out var reply));
         Assert.True(buffer.IsEmpty, "the reply was not consumed whole");
+        if (vector.TryGetProperty("resp", out var resp))
+        {
+            if (resp.GetString() == "empty_array")
+            {
+                Assert.Empty(Assert.IsType<RespArray>(reply).Items);
+            }
+            else
+            {
+                Assert.Equal("empty_push", resp.GetString());
+                Assert.Empty(Assert.IsType<RespPush>(reply).Items);
+            }
+            return;
+        }
+
         var isRequest = vector.GetProperty("command").GetString() == ElastiCacheIntegrationsProtocol.RequestCommand;
 
         if (vector.TryGetProperty("error", out var error))
