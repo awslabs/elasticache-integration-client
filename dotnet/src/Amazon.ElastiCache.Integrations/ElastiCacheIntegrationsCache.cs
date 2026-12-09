@@ -224,16 +224,25 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private async Task<ElastiCacheIntegrationsConnector> WaitForReconnectAsync(
         ElastiCacheIntegrationsConnector connection, Task<ElastiCacheIntegrationsConnector> reconnect, CancellationToken cancellationToken)
     {
-        var remaining = _options.Reconnect.AttemptTimeoutMs - Stopwatch.GetElapsedTime(connection.ClosedAt).TotalMilliseconds;
-        try
+        var closedAt = connection.ClosedAt;
+        var timeoutMs = _options.Reconnect.AttemptTimeoutMs;
+        while (true)
         {
-            return await reconnect.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(remaining))), cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new ElastiCacheIntegrationsCacheUnavailableException(
-                "The cache did not reconnect within the configured wait.", Volatile.Read(ref _lastReconnectError));
+            var remaining = timeoutMs - Stopwatch.GetElapsedTime(closedAt).TotalMilliseconds;
+            try
+            {
+                return await reconnect.WaitAsync(TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(remaining))), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // Timer resolution can report a timeout before the monotonic deadline.
+                if (Stopwatch.GetElapsedTime(closedAt).TotalMilliseconds >= timeoutMs)
+                {
+                    throw new ElastiCacheIntegrationsCacheUnavailableException(
+                        "The cache did not reconnect within the configured wait.", Volatile.Read(ref _lastReconnectError));
+                }
+            }
         }
     }
 
