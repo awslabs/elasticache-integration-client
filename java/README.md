@@ -222,6 +222,8 @@ public class Main {
 
 Requests for the tables and operations you choose in [`cachePolicyOverrides`](#cache-policy-overrides) go through the cache. Without overrides, all of them do. Every other request goes straight to DynamoDB, with no round trip to the cache.
 
+CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client ignores policy variables with these names.
+
 Requests with a request-level credentials provider or credentials identity provider in `overrideConfiguration` always go straight to DynamoDB, even when `fallbackDurationSeconds` is `0`. The cache connection uses the client-level identity, so bypassing the cache lets the AWS SDK sign and authorize the request with its overridden identity.
 
 ## Cache policy timeout

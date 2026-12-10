@@ -151,6 +151,10 @@ describe("PredicateEvaluator", () => {
     ["an entry without a string expr", { vars: {} }],
     ["an uncompilable expression", predicate("this is not (valid CEL")],
     ["an expression that fails type checking", predicate("operation == 1")],
+    [
+      "an expression that treats operation as a number",
+      predicate("operation == 1", { operation: 1 }),
+    ],
   ])("rejects the whole config for %s", (_, bad) => {
     expect(() => evaluator(predicate("operation == 'GetItem'"), bad)).toThrow(
       ElastiCacheIntegrationsConfigUnevaluable,
@@ -229,5 +233,35 @@ describe("PredicateEvaluator", () => {
     expect(tableAllowlistEvaluator("Users").shouldRouteToCache(request("GetItem", body))).toBe(
       true,
     );
+  });
+
+  it("uses all six request fields when policy variables share their names", () => {
+    const predicates = evaluator(
+      predicate(
+        "service == 'dynamodb' && operation == 'GetItem' && method == 'POST' " +
+          "&& url == 'https://dynamodb.us-east-1.amazonaws.com/' " +
+          "&& headers['x-test'] == 'yes' && body.TableName == allowedTable",
+        {
+          service: "s3",
+          operation: "PutItem",
+          method: "GET",
+          url: "https://s3.us-east-1.amazonaws.com/",
+          headers: { "x-test": "no" },
+          body: { TableName: "Orders" },
+          allowedTable: "Users",
+        },
+      ),
+    );
+
+    expect(
+      predicates.shouldRouteToCache(
+        request("GetItem", '{"TableName":"Users"}', { headers: { "x-test": "yes" } }),
+      ),
+    ).toBe(true);
+    expect(
+      predicates.shouldRouteToCache(
+        request("GetItem", '{"TableName":"Orders"}', { headers: { "x-test": "yes" } }),
+      ),
+    ).toBe(false);
   });
 });

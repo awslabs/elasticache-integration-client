@@ -72,6 +72,7 @@ class PredicateEvaluatorTest {
                         singletonMap("vars", Collections.emptyMap()),
                         predicate("this is not (valid CEL", Collections.emptyMap()),
                         predicate("operation == 1", Collections.emptyMap()),
+                        predicate("operation == 1", singletonMap("operation", 1)),
                         predicate("true", nonStringKeyVariables));
 
         for (Object bad : badEntries) {
@@ -254,6 +255,35 @@ class PredicateEvaluatorTest {
                         "https://dynamodb.us-east-1.amazonaws.com/",
                         headers,
                         new byte[0],
+                        new RequestMetadata("dynamodb", "GetItem"));
+
+        assertTrue(evaluator.shouldRouteToCache(request));
+    }
+
+    @Test
+    void requestFieldsTakePrecedenceOverPolicyVariables() {
+        Map<String, Object> variables = new LinkedHashMap<>();
+        variables.put("service", "s3");
+        variables.put("operation", "PutItem");
+        variables.put("method", "GET");
+        variables.put("url", "https://s3.us-east-1.amazonaws.com/");
+        variables.put("headers", singletonMap("x-test", "no"));
+        variables.put("body", singletonMap("TableName", "Orders"));
+        variables.put("allowedTable", "Users");
+        PredicateEvaluator evaluator =
+                PredicateEvaluator.compile(
+                        config(
+                                predicate(
+                                        "service == 'dynamodb' && operation == 'GetItem' && method == 'POST' "
+                                                + "&& url == 'https://dynamodb.us-east-1.amazonaws.com/' "
+                                                + "&& headers['x-test'] == 'yes' && body.TableName == allowedTable",
+                                        variables)));
+        ElastiCacheIntegrationsRequest request =
+                new ElastiCacheIntegrationsRequest(
+                        "POST",
+                        "https://dynamodb.us-east-1.amazonaws.com/",
+                        singletonMap("x-test", "yes"),
+                        "{\"TableName\":\"Users\"}".getBytes(StandardCharsets.UTF_8),
                         new RequestMetadata("dynamodb", "GetItem"));
 
         assertTrue(evaluator.shouldRouteToCache(request));
