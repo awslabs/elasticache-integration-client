@@ -185,10 +185,12 @@ public sealed class DynamoDbRoutingTests
     }
 
     [Theory(Timeout = 15000)]
-    [InlineData(null)]
-    [InlineData(2)]
-    [InlineData(0)]
-    public async Task AppliesTheFallbackWindowDuringAnOutage(int? fallbackSeconds)
+    [InlineData(null, false)]
+    [InlineData(2, false)]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    [InlineData(0, true)]
+    public async Task AppliesTheFallbackWindowDuringAnOutage(int? fallbackSeconds, bool write)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
@@ -201,7 +203,7 @@ public sealed class DynamoDbRoutingTests
         };
         await using var client = await OpenAsync(server, root, origin, AllowAll, reconnect);
         var outageStartedAt = await DropInFlightReadAsync(client, server, cancellationToken);
-        var call = client.GetItemAsync(Get("Cached"), cancellationToken);
+        var call = CallAsync(client, write, cancellationToken);
         if (fallbackSeconds == 0)
         {
             await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => call);
@@ -210,7 +212,9 @@ public sealed class DynamoDbRoutingTests
             return;
         }
 
-        Assert.Equal("origin", (await call).Item["Artist"].S);
+        Assert.Equal(HttpStatusCode.OK, (await call).HttpStatusCode);
+        Assert.Equal(write ? "DynamoDB_20120810.PutItem" : "DynamoDB_20120810.GetItem", origin.Target);
+        Assert.Contains("Cached", origin.Body);
         Assert.True(origin.Signed);
         var elapsed = Stopwatch.GetElapsedTime(outageStartedAt).TotalMilliseconds;
         Assert.True(elapsed >= reconnect.AttemptTimeoutMs);
@@ -219,7 +223,7 @@ public sealed class DynamoDbRoutingTests
             Assert.True(elapsed < reconnect.AttemptTimeoutMs + seconds * 1000);
             await Task.Delay(TimeSpan.FromSeconds(seconds) + TimeSpan.FromMilliseconds(100), cancellationToken);
             await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(
-                () => client.GetItemAsync(Get("Cached"), cancellationToken));
+                () => CallAsync(client, write, cancellationToken));
         }
 
         Assert.Equal(1, origin.Calls);
@@ -265,10 +269,13 @@ public sealed class DynamoDbRoutingTests
     }
 
     [Theory(Timeout = 15000)]
-    [InlineData(null)]
-    [InlineData(0)]
-    public async Task AuthenticationRejectionReconnectsAndHonorsFallback(int? fallbackSeconds)
+    [InlineData(null, false)]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    [InlineData(0, true)]
+    public async Task AuthenticationRejectionReconnectsAndHonorsFallback(int? fallbackSeconds, bool write)
     {
+        var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         using var origin = new Origin();
@@ -276,17 +283,20 @@ public sealed class DynamoDbRoutingTests
         {
             FallbackDurationSeconds = fallbackSeconds,
         });
-        var call = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
-        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
-        await server.SendAsync("-AUTH_ERROR request rejected\r\n");
+        var call = CallAsync(client, write, cancellationToken);
+        Assert.Equal(write ? "service=dynamodb&op=PutItem" : "service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        const string rejection = "-AUTH_ERROR request rejected\r\n";
+        await server.SendAsync(write ? "+write\r\n" + MockCache.Push("write", rejection) : rejection);
         if (fallbackSeconds == 0)
         {
-            await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => call);
+            var failure = await Assert.ThrowsAsync<ElastiCacheIntegrationsCacheUnavailableException>(() => call);
+            Assert.Equal("AUTH_ERROR", Assert.IsType<ElastiCacheIntegrationsRejectedException>(failure.InnerException).Code);
             Assert.Equal(0, origin.Calls);
         }
         else
         {
-            Assert.Equal("origin", (await call).Item["Artist"].S);
+            Assert.Equal(HttpStatusCode.OK, (await call).HttpStatusCode);
+            Assert.Equal(write ? "DynamoDB_20120810.PutItem" : "DynamoDB_20120810.GetItem", origin.Target);
             Assert.Equal(1, origin.Calls);
             Assert.True(origin.Signed);
         }
@@ -424,18 +434,86 @@ public sealed class DynamoDbRoutingTests
         await server.WaitForCloseAsync();
     }
 
-    [Fact(Timeout = 15000)]
-    public async Task AmbiguousWriteFailureDoesNotFallBackToOrigin()
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedWriteWaitsForRecoveryAndUsesTheNewPolicy(bool allowWrite)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        await using var client = await OpenAsync(server, root, origin, AllowAll,
+            new() { AttemptTimeoutMs = 30000, FallbackDurationSeconds = 0 }, maxPending: 1);
+
+        var inFlight = client.GetItemAsync(Get("Cached"), cancellationToken);
+        Assert.Equal("service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        var waiting = CallAsync(client, write: true, cancellationToken);
+        Assert.False(waiting.IsCompleted);
+        server.Drop();
+        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => inFlight);
+        Assert.IsType<ElastiCacheIntegrationsConnectionLostException>(failure.InnerException);
+
+        await ReadConfigRequestAsync(server);
+        var recoveredConfig = allowWrite ? AllowAll : """{"refresh_interval":60,"predicates":[{"expr":"operation == 'GetItem'"}]}""";
+        await server.SendAsync(MockCache.Bulk(recoveredConfig));
+        if (allowWrite)
+        {
+            Assert.Equal("service=dynamodb&op=PutItem", (await server.ReadCommandAsync())[5]);
+            await server.SendAsync(MockCache.Served("{}"));
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await waiting).HttpStatusCode);
+        Assert.Equal(allowWrite ? 0 : 1, origin.Calls);
+        if (!allowWrite)
+        {
+            Assert.Equal("DynamoDB_20120810.PutItem", origin.Target);
+            Assert.True(origin.Signed);
+        }
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false, "disconnect", typeof(ElastiCacheIntegrationsConnectionLostException))]
+    [InlineData(true, "disconnect", typeof(ElastiCacheIntegrationsConnectionLostException))]
+    [InlineData(false, "timeout", typeof(ElastiCacheIntegrationsTimeoutException))]
+    [InlineData(true, "timeout", typeof(ElastiCacheIntegrationsTimeoutException))]
+    [InlineData(false, "ORIGIN_ERROR", typeof(ElastiCacheIntegrationsRejectedException))]
+    [InlineData(true, "ORIGIN_ERROR", typeof(ElastiCacheIntegrationsRejectedException))]
+    [InlineData(false, "INTERNAL_ERROR", typeof(ElastiCacheIntegrationsRejectedException))]
+    [InlineData(true, "INTERNAL_ERROR", typeof(ElastiCacheIntegrationsRejectedException))]
+    public async Task AmbiguousFailuresReachTheSdkWithoutOriginReplay(bool write, string failure, Type cause)
     {
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         using var origin = new Origin();
-        await using var client = await OpenAsync(server, root, origin, AllowAll);
-        var call = client.PutItemAsync(new PutItemRequest { TableName = "Cached", Item = Get("Cached").Key }, TestContext.Current.CancellationToken);
-        Assert.Equal("service=dynamodb&op=PutItem", (await server.ReadCommandAsync())[5]);
-        server.Drop();
-        var failure = await Assert.ThrowsAsync<HttpRequestException>(() => call);
-        Assert.IsType<ElastiCacheIntegrationsConnectionLostException>(failure.InnerException);
+        await using var client = await OpenAsync(server, root, origin, AllowAll, requestTimeoutMs: 1000);
+        var call = CallAsync(client, write, TestContext.Current.CancellationToken);
+        Assert.Equal(write ? "service=dynamodb&op=PutItem" : "service=dynamodb&op=GetItem", (await server.ReadCommandAsync())[5]);
+        switch (failure)
+        {
+            case "disconnect":
+                server.Drop();
+                break;
+            case "timeout":
+                // Cover both timeout paths, before and after the server assigns a deferred id.
+                if (!write)
+                {
+                    await server.SendAsync("+read\r\n");
+                }
+
+                break;
+            default:
+                await server.SendAsync($"-{failure} request rejected\r\n");
+                break;
+        }
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => call);
+        Assert.IsType(cause, error.InnerException);
+        if (error.InnerException is ElastiCacheIntegrationsRejectedException rejection)
+        {
+            Assert.Equal(failure, rejection.Code);
+        }
+
         Assert.Equal(0, origin.Calls);
     }
 
@@ -522,6 +600,11 @@ public sealed class DynamoDbRoutingTests
         await ReadConfigRequestAsync(server);
         await server.SendAsync(MockCache.Bulk(AllowAll));
     }
+
+    private static Task<AmazonWebServiceResponse> CallAsync(AmazonDynamoDBClient client, bool write, CancellationToken cancellationToken) =>
+        write
+            ? Send(client.PutItemAsync(new PutItemRequest { TableName = "Cached", Item = Get("Cached").Key }, cancellationToken))
+            : Send(client.GetItemAsync(Get("Cached"), cancellationToken));
 
     private static T Parse<T>(JsonElement parameters) => parameters.Deserialize<T>()!;
 

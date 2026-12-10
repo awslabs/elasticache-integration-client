@@ -260,6 +260,29 @@ public class CacheRuntimeTests
     }
 
     [Fact(Timeout = 15000)]
+    public async Task AnExpiredRequestBudgetDoesNotSendAFrame()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, requestTimeoutMs: 1000);
+        var auth = new IamAuthTokenProvider(options.CacheName, options.UserId, options.Region, new RotatingCredentials());
+        var startup = ElastiCacheIntegrationsConnector.OpenAsync(options, auth, """{"version":"1.0"}"""u8.ToArray(), cancellationToken);
+        await HandshakeAsync(server);
+        await using var connection = await startup;
+
+        var request = ElastiCacheIntegrationsProtocol.PrepareRequest(Request);
+        var startedAt = Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency;
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsTimeoutException>(
+            () => connection.RequestAsync(request, cancellationToken, startedAt));
+
+        var refresh = connection.RefreshConfigAsync(cancellationToken);
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("_\r\n");
+        await refresh;
+    }
+
+    [Fact(Timeout = 15000)]
     public async Task DeferredTimeoutReleasesCapacityAndLatePushDoesNotAffectNextRequest()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

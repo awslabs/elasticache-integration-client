@@ -48,6 +48,8 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     /// <summary>Completes once the connection dies or is closed.</summary>
     public Task Closed => _closed.Task;
 
+    internal CancellationToken ClosingToken => _shutdown.Token;
+
     /// <summary>The config from bring-up, or from the last refresh that changed it.</summary>
     public ResolvedConfig? Config => Volatile.Read(ref _config);
 
@@ -217,7 +219,13 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         var timeout = _options.CacheRequestTimeoutMs;
         if (startedAt is { } start)
         {
-            timeout = Math.Max(1, timeout - (int)Math.Min(timeout, Stopwatch.GetElapsedTime(start).TotalMilliseconds));
+            var remaining = timeout - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (remaining <= 0)
+            {
+                throw new ElastiCacheIntegrationsTimeoutException($"request timed out after {timeout}ms");
+            }
+
+            timeout = (int)Math.Ceiling(remaining);
         }
 
         var value = await ExecuteAsync(
