@@ -4,8 +4,10 @@ name: Live CI
 # a self-hosted runner in the cache's VPC.
 #
 # Pushes to main and release branches and manual runs use the AWS_ACTIONS environment. Pull
-# requests use the AWS_ACTIONS_PR environment, which needs a maintainer's approval. Pull requests
-# from forks skip the job. The workflow is not a required check.
+# requests use the AWS_ACTIONS_PR environment, which needs a maintainer's approval. A pull request
+# runs the jobs for the clients whose directory it changes, or every job when it changes this
+# workflow. Pull requests from forks run none. Pushes and manual runs run every job. The workflow
+# is not a required check.
 #
 # Pull requests trigger `pull_request_target`, so the workflow file always comes from main and a
 # pull request cannot change which runner, environment or fork check its job gets. The runner's
@@ -44,12 +46,52 @@ env:
   PY_COLORS: "1"
 
 jobs:
+  # Decide which clients to test. A pull request tests the clients whose directory it changes, and
+  # every client when it changes this workflow. A pull request from a fork tests none, because it
+  # gets no OIDC token. Pushes and manual runs test every client. The job reads the changed files from the API and does not check out the pull
+  # request.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      node: ${{ steps.filter.outputs.node }}
+    steps:
+      - name: Detect changed clients
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clients="python node"
+          if [ "$EVENT_NAME" != "pull_request_target" ]; then
+            for client in $clients; do echo "$client=true" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            for client in $clients; do echo "$client=false" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+
+          changed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          echo "$changed"
+          for client in $clients; do
+            if grep -Eq "^($client/|\.github/workflows/live-ci\.yml$)" <<< "$changed"; then
+              echo "$client=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$client=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
   python:
     name: python
-    # Skips pull requests from forks, which get no OIDC token.
-    if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
     environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
@@ -103,10 +145,8 @@ jobs:
 
   node:
     name: node
-    # Skips pull requests from forks, which get no OIDC token.
-    if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
     environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
