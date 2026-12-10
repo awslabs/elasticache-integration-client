@@ -49,6 +49,8 @@ The only change to your application is the call to `install(...)`; see [Configur
 
 `install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it raises instead of leaving a client that never caches.
 
+A second `install()` on the same client raises `ElastiCacheIntegrationsConfigError` while installation is in progress or the cache is attached. If you call `close()` during startup, installation raises `ElastiCacheIntegrationsConnectionError` and cleans up the cache resources.
+
 ## How it works
 
 - **You choose what is cached.** Requests for the tables and operations you choose go through the cache; everything else goes to DynamoDB as it would without ElastiCache Integrations. See [Request routing](#request-routing).

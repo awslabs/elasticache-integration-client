@@ -13,6 +13,7 @@ import { createServer, type Server } from "node:http";
 import { install } from "../src/index.js";
 import {
   ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
   ElastiCacheIntegrationsConnectionLost,
 } from "../src/errors.js";
 import { MockCache, Reply } from "./mock-cache.js";
@@ -318,7 +319,7 @@ describe("public DynamoDB client", () => {
     }
   });
 
-  it("refuses a second install and keeps serving through the first", async () => {
+  it("refuses a second install during and after startup and keeps serving through the first", async () => {
     const onceCache = new MockCache({
       tls: true,
       config: { predicates: [{ expr: "operation == 'GetItem'", vars: {} }] },
@@ -348,7 +349,15 @@ describe("public DynamoDB client", () => {
       );
 
     try {
-      await install(installOptions);
+      const [first, second] = await Promise.allSettled([
+        install(installOptions),
+        install(installOptions),
+      ]);
+      expect(first.status).toBe("fulfilled");
+      expect(second).toMatchObject({
+        status: "rejected",
+        reason: expect.any(ElastiCacheIntegrationsConfigError),
+      });
       const install2 = install(installOptions);
       await expect(install2).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
       await expect(install2).rejects.toThrow("already has ElastiCache Integrations installed");
@@ -366,6 +375,35 @@ describe("public DynamoDB client", () => {
     } finally {
       dynamodb.destroy();
       await onceCache.stop();
+    }
+  });
+
+  it("rejects installation when destroy runs during the cache handshake", async () => {
+    const cache = new MockCache({ tls: true, failure: "hang", failureCommand: "hello" });
+    await cache.start();
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+    });
+    const sdkDestroy = dynamodb.destroy;
+    try {
+      const installing = install({
+        client: dynamodb,
+        endpoint: cache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+      });
+      const rejection = expect(installing).rejects.toBeInstanceOf(
+        ElastiCacheIntegrationsConnectionError,
+      );
+      await vi.waitFor(() => expect(cache.cacheCommandLog).toEqual(["hello"]));
+      dynamodb.destroy();
+      await rejection;
+      expect(dynamodb.destroy).toBe(sdkDestroy);
+      expect(dynamodb.middlewareStack.remove("elastiCacheIntegrations")).toBe(false);
+    } finally {
+      dynamodb.destroy();
+      await cache.stop();
     }
   });
 

@@ -15,7 +15,7 @@ import {
 import { ElastiCacheIntegrationsConfigError } from "./errors.js";
 import {
   ElastiCacheIntegrationsHandle,
-  installedHandle,
+  PendingInstallation,
   type ElastiCacheIntegrationsCompatibleClient,
 } from "./middleware.js";
 import { stringifyConfig } from "./protocol.js";
@@ -273,7 +273,8 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
   service: string,
   endpoint: string,
   options: InitializeOptions,
-): Promise<ElastiCacheIntegrationsHandle> {
+  pending: PendingInstallation,
+): Promise<void> {
   const [host, port] = parseEndpoint(endpoint);
   const authProvider = await buildCacheAuthProvider({
     cacheName: options.cacheName,
@@ -295,6 +296,7 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
   );
   let session: ElastiCacheIntegrationsSession;
   try {
+    pending.checkOpen();
     const reconnectPolicy = {
       ...(options.fallbackDurationMs === undefined
         ? {}
@@ -312,17 +314,24 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
     authProvider.close();
     throw error;
   }
+  const destroySession = () => {
+    pending.onDestroy = undefined;
+    session.destroy();
+  };
+  pending.onDestroy = destroySession;
   try {
     await session.open();
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, service);
-    return handle;
+    pending.prepareToAttach();
+    new ElastiCacheIntegrationsHandle(sdkClient, session, service);
   } catch (error) {
     try {
-      session.destroy();
+      pending.onDestroy?.();
     } catch {
       // Preserve the initialization error.
     }
     throw error;
+  } finally {
+    pending.onDestroy = undefined;
   }
 }
 
@@ -410,62 +419,73 @@ export async function install<TClient extends InstallableClient>(
         "new DynamoDBClient(...) or another @aws-sdk client constructor",
     );
   }
-  if (installedHandle(sdkClient)) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
-    );
-  }
-  const configuration = resolveClientConfiguration(clientConfiguration);
-  const caCertsPem = caCerts === undefined ? undefined : readCaCerts(caCerts);
-  // botocore names a service by lowercasing its service id and hyphenating spaces; the cache's
-  // predicates match that name, so Node derives it the same way.
-  const service = sdkClient.config.serviceId.toLowerCase().replace(/ /g, "-");
-  let region: string | undefined;
-  let regionError: unknown;
+  const pending = new PendingInstallation(sdkClient);
   try {
-    region = await sdkClient.config.region();
-  } catch (error) {
-    regionError = error;
-  }
-  if (!region) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "The AWS SDK client has no region, so the cache's IAM token cannot be signed. " +
-        "Create the client with a region.",
-      regionError === undefined ? undefined : { cause: regionError },
+    const configuration = resolveClientConfiguration(clientConfiguration);
+    const caCertsPem = caCerts === undefined ? undefined : readCaCerts(caCerts);
+    // botocore names a service by lowercasing its service id and hyphenating spaces; the cache's
+    // predicates match that name, so Node derives it the same way.
+    const service = sdkClient.config.serviceId.toLowerCase().replace(/ /g, "-");
+    let region: string | undefined;
+    let regionError: unknown;
+    try {
+      region = await sdkClient.config.region();
+    } catch (error) {
+      regionError = error;
+    }
+    pending.checkOpen();
+    if (!region) {
+      throw new ElastiCacheIntegrationsConfigError(
+        "The AWS SDK client has no region, so the cache's IAM token cannot be signed. " +
+          "Create the client with a region.",
+        regionError === undefined ? undefined : { cause: regionError },
+      );
+    }
+    // Resolve once now, so a client with no usable credentials fails here, as it does in Python.
+    // The IAM toolkit would retry the failure past the connection timeout and hide the SDK's error.
+    // A client with no credential provider fails the same way, with the TypeError as the cause.
+    // The first cache token is signed with these credentials, so they are resolved only once.
+    let resolvedCredentials: AwsCredentialIdentity;
+    try {
+      resolvedCredentials = await sdkClient.config.credentials();
+    } catch (error) {
+      throw new ElastiCacheIntegrationsConfigError(
+        "This AWS SDK client carries no credentials, so the cache cannot be authenticated.",
+        { cause: error },
+      );
+    }
+    pending.checkOpen();
+    await initialize(
+      sdkClient,
+      service,
+      endpoint,
+      {
+        cacheName,
+        region,
+        resolvedCredentials,
+        ...(userId === undefined ? {} : { userId }),
+        ...(configuration.iamTokenRefreshDelay === undefined
+          ? {}
+          : { iamTokenRefreshDelay: configuration.iamTokenRefreshDelay }),
+        connectorOptions: {
+          requestTimeout: configuration.requestTimeoutMs,
+          connectionTimeout: configuration.connectionTimeoutMs,
+          verify,
+          ...(caCertsPem === undefined ? {} : { caCerts: caCertsPem }),
+        },
+        ...(configuration.fallbackDurationMs === undefined
+          ? {}
+          : { fallbackDurationMs: configuration.fallbackDurationMs }),
+        connectionTimeoutMs: configuration.connectionTimeoutMs,
+        cachePolicyOverrides: configuration.cachePolicyOverrides,
+        stalenessDurationMs: configuration.stalenessDurationMs,
+      },
+      pending,
     );
-  }
-  // Resolve once now, so a client with no usable credentials fails here, as it does in Python.
-  // The IAM toolkit would retry the failure past the connection timeout and hide the SDK's error.
-  // A client with no credential provider fails the same way, with the TypeError as the cause.
-  // The first cache token is signed with these credentials, so they are resolved only once.
-  let resolvedCredentials: AwsCredentialIdentity;
-  try {
-    resolvedCredentials = await sdkClient.config.credentials();
   } catch (error) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "This AWS SDK client carries no credentials, so the cache cannot be authenticated.",
-      { cause: error },
-    );
+    pending.checkOpen();
+    throw error;
+  } finally {
+    pending.release();
   }
-  await initialize(sdkClient, service, endpoint, {
-    cacheName,
-    region,
-    resolvedCredentials,
-    ...(userId === undefined ? {} : { userId }),
-    ...(configuration.iamTokenRefreshDelay === undefined
-      ? {}
-      : { iamTokenRefreshDelay: configuration.iamTokenRefreshDelay }),
-    connectorOptions: {
-      requestTimeout: configuration.requestTimeoutMs,
-      connectionTimeout: configuration.connectionTimeoutMs,
-      verify,
-      ...(caCertsPem === undefined ? {} : { caCerts: caCertsPem }),
-    },
-    ...(configuration.fallbackDurationMs === undefined
-      ? {}
-      : { fallbackDurationMs: configuration.fallbackDurationMs }),
-    connectionTimeoutMs: configuration.connectionTimeoutMs,
-    cachePolicyOverrides: configuration.cachePolicyOverrides,
-    stalenessDurationMs: configuration.stalenessDurationMs,
-  });
 }

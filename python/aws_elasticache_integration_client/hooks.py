@@ -31,10 +31,13 @@ re-enters the normal pipeline (steps 7-9), so retry and parsing behave exactly a
 from __future__ import annotations
 
 import logging
+import threading
 
+from collections.abc import Callable
 from io import BytesIO
 
 from aws_elasticache_integration_client.exceptions import (
+    ElastiCacheIntegrationsConfigError,
     ElastiCacheIntegrationsConnectionError,
     ElastiCacheIntegrationsConnectionLost,
     ElastiCacheIntegrationsError,
@@ -59,8 +62,9 @@ _BEFORE_SEND = "before-send"
 
 _UNIQUE_ID = "aws_elasticache_integration_client"
 
-#: Marks a client that already has a handle, so a second install can be refused.
+#: Marks a client claimed by a pending install or a ready handle.
 _HANDLE_ATTRIBUTE = "_elasticache_integrations_handle"
+_INSTALL_LOCK = threading.Lock()
 
 logger = logging.getLogger(__name__)
 
@@ -151,18 +155,80 @@ def _cache_to_aws_response(url: str, response: ElastiCacheIntegrationsResponse) 
     )
 
 
-def installed_handle(sdk_client: BaseClient) -> "ElastiCacheIntegrationsHandle | None":
-    """Return the handle already attached to ``sdk_client``, or None if there is none."""
-    return getattr(sdk_client, _HANDLE_ATTRIBUTE, None)
+class PendingInstallation:
+    """Reserve a boto3 client and track close() while its cache is starting."""
+
+    def __init__(self, sdk_client: BaseClient) -> None:
+        self._sdk_client = sdk_client
+        self._closed = False
+        self._handle: ElastiCacheIntegrationsHandle | None = None
+        with _INSTALL_LOCK:
+            if getattr(sdk_client, _HANDLE_ATTRIBUTE, None) is not None:
+                raise ElastiCacheIntegrationsConfigError(
+                    "This boto3 client already has ElastiCache Integrations installed; install once "
+                    "per client."
+                )
+            self._sdk_close = sdk_client.close
+            sdk_client.close = self._close
+            setattr(sdk_client, _HANDLE_ATTRIBUTE, self)
+
+    def check_open(self) -> None:
+        with _INSTALL_LOCK:
+            self._check_open()
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise ElastiCacheIntegrationsConnectionError("boto3 client closed during install()")
+
+    def attach(self, session: ElastiCacheIntegrationsSession) -> None:
+        with _INSTALL_LOCK:
+            self._check_open()
+            self._handle = ElastiCacheIntegrationsHandle(
+                self._sdk_client, session, sdk_close=self._sdk_close
+            )
+
+    def release(self) -> None:
+        with _INSTALL_LOCK:
+            if not self._closed:
+                self._release()
+
+    def _release(self) -> None:
+        if getattr(self._sdk_client, _HANDLE_ATTRIBUTE, None) is self:
+            self._sdk_client.close = self._sdk_close
+            delattr(self._sdk_client, _HANDLE_ATTRIBUTE)
+
+    def _close(self) -> None:
+        with _INSTALL_LOCK:
+            handle = self._handle
+            if handle is None:
+                if self._closed:
+                    return
+                self._closed = True
+        # A caller can fetch the pending close method just before the handoff.
+        if handle is not None:
+            handle._close()
+            return
+        try:
+            self._sdk_close()
+        finally:
+            with _INSTALL_LOCK:
+                self._release()
 
 
 class ElastiCacheIntegrationsHandle:
     """Attaches ElastiCacheIntegrations to a boto3 client for the lifetime of the client."""
 
-    def __init__(self, sdk_client: BaseClient, session: ElastiCacheIntegrationsSession) -> None:
+    def __init__(
+        self,
+        sdk_client: BaseClient,
+        session: ElastiCacheIntegrationsSession,
+        *,
+        sdk_close: Callable[[], None] | None = None,
+    ) -> None:
         self._sdk_client = sdk_client
         self._session = session
-        self._sdk_close = sdk_client.close  # kept so _close can chain to the original
+        self._closing = False
+        self._sdk_close = sdk_client.close if sdk_close is None else sdk_close
         sdk_client.meta.events.register(_BEFORE_SEND, self._handle, unique_id=_UNIQUE_ID)
         sdk_client.close = (
             self._close
@@ -176,19 +242,22 @@ class ElastiCacheIntegrationsHandle:
         unregistered here; otherwise it keeps firing (and warning) on a client
         used after close.
         """
+        with _INSTALL_LOCK:
+            if self._closing:
+                return
+            self._closing = True
         try:
-            self._sdk_client.meta.events.unregister(_BEFORE_SEND, unique_id=_UNIQUE_ID)
-            # Cleared so the client counts as uninstalled again.
             try:
-                delattr(self._sdk_client, _HANDLE_ATTRIBUTE)
-            except AttributeError:
-                pass
-            self._session.close()
+                self._sdk_client.meta.events.unregister(_BEFORE_SEND, unique_id=_UNIQUE_ID)
+            finally:
+                self._session.close()
         finally:
-            # Put boto3's own close back, so a later install does not save this one as "the
-            # original" and stack another layer onto every subsequent close.
-            self._sdk_client.close = self._sdk_close
-            self._sdk_close()
+            try:
+                self._sdk_close()
+            finally:
+                with _INSTALL_LOCK:
+                    self._sdk_client.close = self._sdk_close
+                    delattr(self._sdk_client, _HANDLE_ATTRIBUTE)
 
     def _handle(self, request: AWSPreparedRequest, **kwargs) -> AWSResponse | None:
         """The before-send handler: serve the request from ElastiCacheIntegrations, or pass it through.
