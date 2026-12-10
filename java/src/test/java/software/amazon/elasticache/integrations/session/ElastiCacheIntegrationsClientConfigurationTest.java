@@ -40,7 +40,7 @@ class ElastiCacheIntegrationsClientConfigurationTest {
     void connectionPoolSizeMustBePositive() {
         for (int bad : new int[] {0, -1, Integer.MIN_VALUE}) {
             assertConfigError(
-                    "connectionPoolSize must be a positive number of connections",
+                    "connectionPoolSize must be a whole number of at least 1",
                     ElastiCacheIntegrationsClientConfiguration.builder().connectionPoolSize(bad));
         }
         assertEquals(

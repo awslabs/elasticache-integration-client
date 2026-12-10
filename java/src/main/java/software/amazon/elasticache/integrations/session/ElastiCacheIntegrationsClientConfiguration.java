@@ -299,7 +299,7 @@ public final class ElastiCacheIntegrationsClientConfiguration {
             }
             if (connectionPoolSize <= 0) {
                 throw new ElastiCacheIntegrationsConfigError(
-                        "connectionPoolSize must be a positive number of connections");
+                        "connectionPoolSize must be a whole number of at least 1");
             }
             if (iamTokenRefreshDelaySeconds != null
                     && (iamTokenRefreshDelaySeconds <= 0
