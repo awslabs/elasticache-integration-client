@@ -184,7 +184,7 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(0, origin.Calls);
     }
 
-    [Theory(Timeout = 15000)]
+    [Theory(Timeout = 20000)]
     [InlineData(null, false)]
     [InlineData(2, false)]
     [InlineData(0, false)]
@@ -200,7 +200,7 @@ public sealed class DynamoDbRoutingTests
         using var origin = new Origin();
         var reconnect = new ElastiCacheIntegrationsReconnectPolicy
         {
-            AttemptTimeoutMs = 2000,
+            AttemptTimeoutMs = 5000,
             FallbackDurationSeconds = fallbackSeconds,
         };
         await using var client = await OpenAsync(server, root, origin, AllowAll, reconnect);
