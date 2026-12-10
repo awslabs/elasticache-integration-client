@@ -110,7 +110,8 @@ public sealed class ElastiCacheIntegrationsReconnectPolicy
 
     /// <summary>
     /// How long a DynamoDB request can use the origin after the reconnect wait ends, in seconds.
-    /// Null allows fallback for the rest of the outage. Zero disables fallback for cache failures.
+    /// Null (the default) or any negative value allows fallback for the rest of the outage.
+    /// Zero disables fallback for cache failures.
     /// </summary>
     public int? FallbackDurationSeconds { get; init; }
 

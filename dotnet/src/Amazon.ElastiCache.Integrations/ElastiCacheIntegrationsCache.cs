@@ -278,7 +278,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private bool IsOriginFallbackAllowed(long closedAt) =>
         _options.Reconnect.FallbackDurationSeconds switch
         {
-            null => true,
+            null or < 0 => true,
             0 => false,
             var seconds => Stopwatch.GetElapsedTime(closedAt).TotalMilliseconds <
                 _options.Reconnect.AttemptTimeoutMs + (seconds.Value * 1000L),

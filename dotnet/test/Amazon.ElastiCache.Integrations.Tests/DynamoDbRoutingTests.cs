@@ -190,6 +190,8 @@ public sealed class DynamoDbRoutingTests
     [InlineData(0, false)]
     [InlineData(2, true)]
     [InlineData(0, true)]
+    [InlineData(-1, false)]
+    [InlineData(int.MinValue, true)]
     public async Task AppliesTheFallbackWindowDuringAnOutage(int? fallbackSeconds, bool write)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -218,7 +220,7 @@ public sealed class DynamoDbRoutingTests
         Assert.True(origin.Signed);
         var elapsed = Stopwatch.GetElapsedTime(outageStartedAt).TotalMilliseconds;
         Assert.True(elapsed >= reconnect.AttemptTimeoutMs);
-        if (fallbackSeconds is { } seconds)
+        if (fallbackSeconds is int seconds && seconds > 0)
         {
             Assert.True(elapsed < reconnect.AttemptTimeoutMs + seconds * 1000);
             await Task.Delay(TimeSpan.FromSeconds(seconds) + TimeSpan.FromMilliseconds(100), cancellationToken);
@@ -273,6 +275,7 @@ public sealed class DynamoDbRoutingTests
     [InlineData(0, false)]
     [InlineData(2, true)]
     [InlineData(0, true)]
+    [InlineData(-1, true)]
     public async Task AuthenticationRejectionReconnectsAndHonorsFallback(int? fallbackSeconds, bool write)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
