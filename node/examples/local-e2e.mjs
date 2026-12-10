@@ -57,6 +57,8 @@ if (tunnelHost !== undefined) {
   };
 }
 
+const originSettleTimeoutMs = 5000;
+
 const origin = new DynamoDBClient({ region });
 const cached = new DynamoDBClient({ region });
 // A fresh ID makes the first read a cache miss.
@@ -74,9 +76,15 @@ try {
 
   await origin.send(new PutItemCommand({ TableName: table, Item: item }));
   // A normal read right after a write can miss the item, and so can the cache's.
+  const deadline = performance.now() + originSettleTimeoutMs;
   while (
     (await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item === undefined
   ) {
+    if (performance.now() > deadline) {
+      throw new Error(
+        `DynamoDB did not return ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
+      );
+    }
     await sleep(10);
   }
 

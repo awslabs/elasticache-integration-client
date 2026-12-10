@@ -267,10 +267,21 @@ export class Items {
     await this.waitForOrigin(item, false);
   }
 
+  /** Deletes every item the test created, then throws if any delete failed. */
   async cleanup(): Promise<void> {
+    const failures: string[] = [];
     for (const id of this.ids) {
-      await this.origin.send(
-        new DeleteItemCommand({ TableName: this.table, Key: { id: { S: id } } }),
+      try {
+        await this.origin.send(
+          new DeleteItemCommand({ TableName: this.table, Key: { id: { S: id } } }),
+        );
+      } catch (error) {
+        failures.push(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `could not delete ${failures.length} of ${this.ids.length} items from ${this.table}:\n${failures.join("\n")}`,
       );
     }
   }
