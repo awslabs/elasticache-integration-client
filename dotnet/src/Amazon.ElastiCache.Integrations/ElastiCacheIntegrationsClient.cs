@@ -10,6 +10,35 @@ namespace Amazon.ElastiCache.Integrations;
 public static class ElastiCacheIntegrationsClient
 {
     /// <summary>
+    /// Opens a cache session and creates an SDK client that routes eligible DynamoDB requests
+    /// through it. The returned client owns the cache session.
+    /// </summary>
+    public static async Task<ElastiCacheIntegrationsDynamoDBClient> CreateDynamoDBClientAsync(
+        AWSCredentials credentials,
+        AmazonDynamoDBConfig config,
+        ElastiCacheIntegrationsClientOptions options,
+        HttpMessageHandler? originHandler = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(credentials);
+        ArgumentNullException.ThrowIfNull(config);
+        ElastiCacheIntegrationsHandle.EnsureFactoryAvailable(config);
+
+        var predicates = new RoutingPredicates();
+        var cache = await ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken, predicates.Validate)
+            .ConfigureAwait(false);
+        try
+        {
+            return CreateDynamoDBClient(credentials, config, new DynamoDbCacheInterceptor(cache, predicates), originHandler);
+        }
+        catch
+        {
+            await cache.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Installs <paramref name="interceptor"/> into an AWS SDK client configuration.
     /// The returned handle owns the interceptor; the caller continues to own
     /// <paramref name="originHandler"/>.

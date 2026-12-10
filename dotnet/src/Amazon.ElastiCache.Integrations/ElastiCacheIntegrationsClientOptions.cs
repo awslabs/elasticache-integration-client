@@ -108,6 +108,12 @@ public sealed class ElastiCacheIntegrationsReconnectPolicy
     /// </summary>
     public int AttemptTimeoutMs { get; init; } = 5000;
 
+    /// <summary>
+    /// How long a DynamoDB request can use the origin after the reconnect wait ends, in seconds.
+    /// Null allows fallback for the rest of the outage. Zero disables fallback for cache failures.
+    /// </summary>
+    public int? FallbackDurationSeconds { get; init; }
+
     /// <summary>First backoff delay in milliseconds. It doubles up to <see cref="MaxDelayMs"/>.</summary>
     public int BaseDelayMs { get; init; } = 100;
 

@@ -4,7 +4,7 @@
 namespace Amazon.ElastiCache.Integrations;
 
 /// <summary>
-/// The seam between the AWS SDK integration and later routing implementations.
+/// The seam between the AWS SDK integration and request routing implementations.
 /// Return a response to intercept the request, or <see langword="null"/> to send
 /// the original request through the SDK's normal origin path.
 /// </summary>
