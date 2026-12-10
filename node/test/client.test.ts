@@ -9,7 +9,11 @@ import { describe, expect, it, vi } from "vitest";
 import { constructStack } from "@smithy/core/client";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 
-import { ElastiCacheIntegrationsConfigError } from "../src/errors.js";
+import {
+  ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
+} from "../src/errors.js";
+import type * as middleware from "../src/middleware.js";
 
 const mocks = vi.hoisted(() => ({
   buildCacheAuthProvider: vi.fn(),
@@ -48,8 +52,8 @@ vi.mock("../src/session.js", async () => {
   };
 });
 
-vi.mock("../src/middleware.js", () => ({
-  installedHandle: () => undefined,
+vi.mock("../src/middleware.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof middleware>()),
   ElastiCacheIntegrationsHandle: class {
     constructor(...args: unknown[]) {
       mocks.handleConstructor(...args);
@@ -687,6 +691,20 @@ describe("install", () => {
       connectionTimeoutMs: 5_000,
       stalenessDurationMs: expected,
     });
+  });
+
+  it("stops startup when destroy runs before the region resolves", async () => {
+    setup();
+    const sdkClient = new FakeClient();
+    const sdkDestroy = sdkClient.destroy;
+    const installing = install({ client: sdkClient, ...options });
+
+    sdkClient.destroy();
+
+    await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+    expect(sdkDestroy).toHaveBeenCalledOnce();
+    expect(sdkClient.destroy).toBe(sdkDestroy);
+    expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
   });
 
   it.each(["auth", "open", "install"])(

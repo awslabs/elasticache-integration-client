@@ -21,7 +21,7 @@ from aws_elasticache_integration_client.connection import (
     ElastiCacheIntegrationsConnector,
 )
 from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConfigError
-from aws_elasticache_integration_client.hooks import ElastiCacheIntegrationsHandle, installed_handle
+from aws_elasticache_integration_client.hooks import PendingInstallation
 from aws_elasticache_integration_client.reconnect_policy import (
     DEFAULT_CONNECTION_TIMEOUT_MS,
     ReconnectPolicy,
@@ -191,24 +191,20 @@ def install(
             "boto3.client(service) or boto3.Session(...).client(service)"
         )
 
-    if installed_handle(client):
-        raise ElastiCacheIntegrationsConfigError(
-            "This boto3 client already has ElastiCache Integrations installed; install once "
-            "per client."
-        )
-
-    configuration = client_configuration or ElastiCacheIntegrationsClientConfiguration()
-    region = client.meta.region_name
-    if not region:
-        raise ElastiCacheIntegrationsConfigError(
-            "The boto3 client has no region, so the cache's IAM token cannot be signed. "
-            "Create the client with a region."
-        )
-    credentials = _client_credentials(client)
+    pending = PendingInstallation(client)
     auth_provider = None
     session = None
 
     try:
+        configuration = client_configuration or ElastiCacheIntegrationsClientConfiguration()
+        region = client.meta.region_name
+        if not region:
+            raise ElastiCacheIntegrationsConfigError(
+                "The boto3 client has no region, so the cache's IAM token cannot be signed. "
+                "Create the client with a region."
+            )
+        credentials = _client_credentials(client)
+        pending.check_open()
         host, port = parse_endpoint(endpoint)
         auth_provider = build_cache_auth_provider(
             cache_name=cache_name,
@@ -217,6 +213,8 @@ def install(
             credentials=credentials,
             token_refresh_delay=configuration.iam_token_refresh_delay,
         )
+
+        pending.check_open()
 
         def connector_factory() -> ElastiCacheIntegrationsConnector:
             return ElastiCacheIntegrationsConnector(
@@ -241,7 +239,7 @@ def install(
             config_policy=ConfigPolicy(staleness_duration=configuration.cache_policy_timeout),
             close_callback=auth_provider.close,
         )
-        ElastiCacheIntegrationsHandle(client, session)
+        pending.attach(session)
     except BaseException:
         # Bring-up failed (auth, the config handshake, or wiring). Close what we created — a
         # session owns a connection and background threads — and re-raise the original error.
@@ -256,4 +254,7 @@ def install(
                 auth_provider.close()
             except Exception:
                 pass
+        pending.check_open()
         raise
+    finally:
+        pending.release()
