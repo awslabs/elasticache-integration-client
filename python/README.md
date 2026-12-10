@@ -161,9 +161,9 @@ Requests for the tables and operations you choose in [`cache_policy_overrides`](
 
 The client opens [`connection_pool_size`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total.
 
-More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity. With 1 KB reads, 32 connections measured 14% lower throughput than 1.
+More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity.
 
-Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. With 4 callers reading 380 KB items, 8 connections cut the small-read median from 20.3 ms to 7.7 ms, while the large reads kept 45% of their rate and 1 KB throughput was 4% lower.
+Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. Requests take the connections in turn, not by load, so a small request can still wait behind a large reply, but less often.
 
 Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background threads for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
 

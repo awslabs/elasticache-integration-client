@@ -123,7 +123,7 @@ class ElastiCacheIntegrationsClientConfiguration:
             )
         if type(self.connection_pool_size) is not int or self.connection_pool_size < 1:
             raise ElastiCacheIntegrationsConfigError(
-                "connection_pool_size must be a positive number of connections"
+                "connection_pool_size must be a whole number of at least 1"
             )
 
 

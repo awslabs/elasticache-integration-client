@@ -16,6 +16,14 @@ from collections.abc import Callable, Sequence
 from aws_elasticache_integration_client.session import ElastiCacheIntegrationsSession
 
 
+def _close_quietly(session: ElastiCacheIntegrationsSession) -> None:
+    """Close a session that is being discarded, without letting its failure hide the real one."""
+    try:
+        session.close()
+    except Exception:
+        pass
+
+
 class ElastiCacheIntegrationsSessionPool:
     """Sessions that requests are spread across, with one owner for what they share."""
 
@@ -54,23 +62,35 @@ class ElastiCacheIntegrationsSessionPool:
         A session connects while it is built. One factory runs on the caller's thread, as it did
         before pooling. If any factory raises, or a thread to build one cannot start, the sessions
         that were built are closed and that failure is raised unchanged, the first by position when
-        several factories fail.
+        several factories fail. If the caller is interrupted while waiting, such as by Ctrl-C, the
+        sessions built so far are closed, and so is each session that finishes building afterward.
         """
         if len(session_factories) == 1:
             return cls([session_factories[0]()], close_callback)
 
-        built: list[ElastiCacheIntegrationsSession | None] = [None] * len(session_factories)
-        failures: list[BaseException | None] = [None] * len(session_factories)
+        opened_sessions: list[ElastiCacheIntegrationsSession | None] = [None] * len(
+            session_factories
+        )
+        open_failures: list[BaseException | None] = [None] * len(session_factories)
+        abandoned = False
+        state_lock = threading.Lock()
 
-        def build(index: int) -> None:
+        def open_session(index: int) -> None:
             try:
-                built[index] = session_factories[index]()
+                session = session_factories[index]()
             except BaseException as exc:
-                failures[index] = exc
+                open_failures[index] = exc
+                return
+            with state_lock:
+                keep = not abandoned
+                if keep:
+                    opened_sessions[index] = session
+            if not keep:
+                _close_quietly(session)
 
         threads = [
             threading.Thread(
-                target=build,
+                target=open_session,
                 args=(index,),
                 name="aws-elasticache-integration-client-open",
                 daemon=True,
@@ -79,27 +99,33 @@ class ElastiCacheIntegrationsSessionPool:
         ]
         # Starting a thread can fail, such as when the process is out of threads. Then wait for
         # the openers that did start, so the close below also closes their sessions.
-        start_failure: BaseException | None = None
-        started: list[threading.Thread] = []
+        thread_start_failure: BaseException | None = None
+        started_threads: list[threading.Thread] = []
         try:
             for thread in threads:
                 thread.start()
-                started.append(thread)
+                started_threads.append(thread)
         except BaseException as exc:
-            start_failure = exc
-        for thread in started:
-            thread.join()
+            thread_start_failure = exc
+        try:
+            for thread in started_threads:
+                thread.join()
+        except BaseException:
+            with state_lock:
+                abandoned = True
+                sessions_to_close = list(opened_sessions)
+            for session in sessions_to_close:
+                if session:
+                    _close_quietly(session)
+            raise
 
-        failure = start_failure or next((exc for exc in failures if exc is not None), None)
-        if failure is not None:
-            for session in built:
-                if session is not None:
-                    try:
-                        session.close()
-                    except Exception:
-                        pass
+        failure = thread_start_failure or next((exc for exc in open_failures if exc), None)
+        if failure:
+            for session in opened_sessions:
+                if session:
+                    _close_quietly(session)
             raise failure
-        return cls([session for session in built if session is not None], close_callback)
+        return cls([session for session in opened_sessions if session], close_callback)
 
     def next(self) -> ElastiCacheIntegrationsSession:
         """Pick the session for one request: the next in turn whose connection is healthy.
@@ -119,11 +145,6 @@ class ElastiCacheIntegrationsSessionPool:
                     return self._sessions[index]
             self._cursor = start + 1
         return self._sessions[start]
-
-    @property
-    def is_open(self) -> bool:
-        """Whether any session is still open."""
-        return any(session.is_open for session in self._sessions)
 
     def close(self) -> None:
         """Close every session, then run the close callback once. Idempotent.

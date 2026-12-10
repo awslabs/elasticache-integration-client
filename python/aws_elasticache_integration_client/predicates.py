@@ -40,9 +40,8 @@ logger = logging.getLogger(__name__)
 # match a request it does not describe (a mis-route, the one failure mode this module must prevent).
 _CONTEXT_NAMES = frozenset({"service", "operation", "method", "url", "headers", "body"})
 
-# celpy builds its Lark parser on the first Environment(), without a lock. A pooled client opens its
-# 32 sessions on parallel threads, so all 32 first compiles each built a parser: about 60 ms each and
-# 1.7 s together, more under coverage tracing. One environment, built at import, builds it once.
+# celpy builds its Lark parser on the first Environment(), without a lock, so sessions opening on
+# parallel threads each built their own. One environment, built at import, builds it once.
 # CELParser.parse keeps the text on the environment, so compiling takes a lock. Evaluating takes none.
 _ENVIRONMENT = celpy.Environment()
 _COMPILE_LOCK = threading.Lock()
