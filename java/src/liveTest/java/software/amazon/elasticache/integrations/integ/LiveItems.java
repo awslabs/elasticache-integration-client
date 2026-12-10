@@ -24,8 +24,8 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
  */
 final class LiveItems implements AutoCloseable {
 
-    /** How long {@link #seed} waits for DynamoDB to return an item it just wrote. */
-    static final int SEED_VISIBLE_TIMEOUT_MS = 5000;
+    /** How long {@link #seed} and {@link #deleteFromOrigin} wait for a normal read to agree. */
+    static final int ORIGIN_SETTLE_TIMEOUT_MS = 5000;
 
     private final DynamoDbClient origin;
     private final String table;
@@ -75,15 +75,22 @@ final class LiveItems implements AutoCloseable {
     Map<String, AttributeValue> seed(String suffix, Map<String, AttributeValue> attributes) {
         Map<String, AttributeValue> item = newItem(suffix, attributes);
         origin.putItem(PutItemRequest.builder().tableName(table).item(item).build());
-        long deadline = System.nanoTime() + SEED_VISIBLE_TIMEOUT_MS * 1_000_000L;
-        while (origin.getItem(getRequest(item)).item().isEmpty()) {
+        waitForOrigin(item, true);
+        return item;
+    }
+
+    /** Waits until a normal, eventually consistent DynamoDB read finds {@code item} or misses it. */
+    private void waitForOrigin(Map<String, AttributeValue> item, boolean present) {
+        long deadline = System.nanoTime() + ORIGIN_SETTLE_TIMEOUT_MS * 1_000_000L;
+        while (!origin.getItem(getRequest(item)).item().isEmpty() != present) {
             if (System.nanoTime() > deadline) {
                 throw new AssertionFailedError(
-                        "DynamoDB did not return "
+                        "DynamoDB did not "
+                                + (present ? "return " : "stop returning ")
                                 + item.get("id").s()
                                 + " within "
-                                + SEED_VISIBLE_TIMEOUT_MS / 1000
-                                + " s of writing it");
+                                + ORIGIN_SETTLE_TIMEOUT_MS
+                                + " ms of the write");
             }
             try {
                 Thread.sleep(10);
@@ -92,7 +99,6 @@ final class LiveItems implements AutoCloseable {
                 throw new AssertionFailedError("interrupted while waiting for DynamoDB", e);
             }
         }
-        return item;
     }
 
     /** Returns the key of an item. */
@@ -113,13 +119,19 @@ final class LiveItems implements AutoCloseable {
                 .item();
     }
 
-    /** Deletes an item straight from DynamoDB, so only the cache still has it. */
+    /**
+     * Deletes an item straight from DynamoDB, so only the cache still has it.
+     *
+     * <p>Waits until a normal read misses the item too. A cached read that still returns it is then a
+     * cache hit, not a cache miss that read stale data from DynamoDB.
+     */
     void deleteFromOrigin(Map<String, AttributeValue> item) {
         origin.deleteItem(DeleteItemRequest.builder().tableName(table).key(key(item)).build());
         if (!stored(item).isEmpty()) {
             throw new AssertionFailedError(
                     "DynamoDB still contains " + item.get("id").s() + " after deleting it");
         }
+        waitForOrigin(item, false);
     }
 
     @Override
