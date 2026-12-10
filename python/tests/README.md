@@ -109,7 +109,9 @@ The live tests in `tests/integ/` run against a real cache and table:
 | `test_errors.py` | a DynamoDB error reaches the caller |
 
 The `items` fixture gives each test its own ID prefix and deletes that test's items when the test
-ends. The `settings` fixture reads the `ELASTICACHE_*` variables, whose names match `.env.example`.
+ends, and its deletions wait until DynamoDB stops returning the item, so a later read of it is a
+cache hit. The `cached` client fails any GetItem, Query, Scan or BatchGetItem that goes to DynamoDB
+directly instead of through the cache. The `settings` fixture reads the `ELASTICACHE_*` variables, whose names match `.env.example`.
 
 ```bash
 python -m pytest -m live --no-cov    # needs AWS credentials and the ELASTICACHE_* variables

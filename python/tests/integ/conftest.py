@@ -6,8 +6,10 @@
 The tests need AWS credentials, an ElastiCache Serverless cache with DynamoDB caching enabled,
 and a DynamoDB table with a string key named "id". The `settings` fixture reads the variables,
 whose names match .env.example. Every test module in this package sets
-`pytestmark = pytest.mark.live`. The tests skip when the cache is not configured, except under
-`-m live`, which fails instead. CI runs them only in live-ci.yml.
+`pytestmark = pytest.mark.live`. The `cached` client fails a GetItem, Query, Scan or
+BatchGetItem that reaches DynamoDB directly instead of through the cache. The tests skip when
+the cache is not configured, except under `-m live`, which fails instead. CI runs them only in
+live-ci.yml.
 """
 
 from __future__ import annotations
@@ -23,7 +25,10 @@ import pytest
 
 import aws_elasticache_integration_client
 
-SEED_VISIBLE_TIMEOUT_S = 5
+ORIGIN_SETTLE_TIMEOUT_MS = 5000
+
+#: Operations the live cache serves. `cached` fails one that reaches DynamoDB directly.
+CACHED_OPERATIONS = frozenset({"GetItem", "Query", "Scan", "BatchGetItem"})
 
 
 @pytest.fixture(scope="session")
@@ -81,6 +86,22 @@ def cached(settings: SimpleNamespace):
             user_id=settings.user_id,
             ca_certs=settings.ca_certs,
         )
+        # botocore calls `send` only when no `before-send` handler served the request, so a call
+        # here means the client sent the request to DynamoDB itself. Writes still go through.
+        http_session = client._endpoint.http_session
+        send = http_session.send
+
+        def refuse_direct_reads(request):
+            target = request.headers.get("X-Amz-Target", b"")
+            name = target.decode() if isinstance(target, bytes) else target
+            operation = name.rpartition(".")[2]
+            if operation in CACHED_OPERATIONS:
+                raise AssertionError(
+                    f"{operation} went to DynamoDB directly instead of through the cache"
+                )
+            return send(request)
+
+        patch.setattr(http_session, "send", refuse_direct_reads)
         yield client
         client.close()
 
@@ -117,15 +138,20 @@ class Items:
         """
         item = self.new(suffix, **attributes)
         self.origin.put_item(TableName=self.table, Item=item)
-        deadline = time.monotonic() + SEED_VISIBLE_TIMEOUT_S
-        while "Item" not in self.origin.get_item(**self.key(item)):
+        self._wait_for_origin(item, present=True)
+        return item
+
+    def _wait_for_origin(self, item: dict, *, present: bool) -> None:
+        """Wait until a normal, eventually consistent DynamoDB read finds `item` or misses it."""
+        deadline = time.monotonic() + ORIGIN_SETTLE_TIMEOUT_MS / 1000
+        while ("Item" in self.origin.get_item(**self.key(item))) != present:
             if time.monotonic() > deadline:
+                state = "return" if present else "stop returning"
                 raise AssertionError(
-                    f"DynamoDB did not return {item['id']['S']} within "
-                    f"{SEED_VISIBLE_TIMEOUT_S} s of writing it"
+                    f"DynamoDB did not {state} {item['id']['S']} within "
+                    f"{ORIGIN_SETTLE_TIMEOUT_MS} ms of the write"
                 )
             time.sleep(0.01)
-        return item
 
     def key(self, item: dict) -> dict:
         """The TableName and Key arguments for a GetItem or DeleteItem on `item`."""
@@ -136,9 +162,14 @@ class Items:
         return self.origin.get_item(**self.key(item), ConsistentRead=True).get("Item")
 
     def delete_from_origin(self, item: dict) -> None:
-        """Delete an item straight from DynamoDB, so only the cache still has it."""
+        """Delete an item straight from DynamoDB, so only the cache still has it.
+
+        Waits until a normal read misses the item too. A cached read that still returns it is then a
+        cache hit, not a cache miss that read stale data from DynamoDB.
+        """
         self.origin.delete_item(**self.key(item))
         assert self.stored(item) is None
+        self._wait_for_origin(item, present=False)
 
     def cleanup(self) -> None:
         for item_id in self._ids:
