@@ -8,10 +8,10 @@ name: Live CI
 # from forks skip the job. The workflow is not a required check.
 #
 # Pull requests trigger `pull_request_target`, so the workflow file always comes from main and a
-# pull request cannot change which runner, environment or fork check its job gets. The runner
-# must be in an org runner group that accepts only this workflow on main. The approval covers the head commit named in the
-# event, which is the commit the job checks out. A change to this file takes effect after it
-# merges.
+# pull request cannot change which runner, environment or fork check its job gets. The runner's
+# pre-job hook fails every job except this workflow on main or a release branch. The approval
+# covers the head commit named in the event, which is the commit the job checks out. A change to
+# this file takes effect after it merges.
 #
 # Both environments set AWS_REGION, LIVE_TEST_ROLE_ARN, ELASTICACHE_CACHE_HOST,
 # ELASTICACHE_CACHE_NAME and ELASTICACHE_TABLE_NAME.
