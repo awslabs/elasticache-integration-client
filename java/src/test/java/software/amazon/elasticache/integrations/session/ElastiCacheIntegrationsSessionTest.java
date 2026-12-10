@@ -451,8 +451,14 @@ class ElastiCacheIntegrationsSessionTest {
         assertFalse(refresherThreadExists(), "a cache-refresher thread leaked from a failed open()");
     }
 
-    @Test
-    void reauthRefresherStartFailure_stopsConfigRefresherAndCleansUpConnector() {
+    // An Error, such as running out of native threads, must clean up the same way.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reauthRefresherStartFailure_stopsConfigRefresherAndCleansUpConnector(boolean error) {
+        Throwable startFailure =
+                error
+                        ? new OutOfMemoryError("unable to create native thread")
+                        : new RuntimeException("reauth refresher start failed");
         List<ElastiCacheIntegrationsConnector> created = new ArrayList<>();
         Supplier<ElastiCacheIntegrationsConnector> connectorFactory =
                 () -> {
@@ -478,7 +484,10 @@ class ElastiCacheIntegrationsSessionTest {
                             return new Refresher(intervalSeconds, refreshOnce, name, 0, failureDelay) {
                                 @Override
                                 void start() {
-                                    throw new RuntimeException("reauth refresher start failed");
+                                    if (startFailure instanceof Error) {
+                                        throw (Error) startFailure;
+                                    }
+                                    throw (RuntimeException) startFailure;
                                 }
                             };
                         }
@@ -486,7 +495,8 @@ class ElastiCacheIntegrationsSessionTest {
                     }
                 };
 
-        assertThrows(RuntimeException.class, session::open);
+        Throwable thrown = assertThrows(Throwable.class, session::open);
+        assertSame(startFailure, thrown);
         assertEquals(ElastiCacheIntegrationsSession.State.CLOSED, session.getState());
         assertEquals(1, created.size());
         assertFalse(created.get(0).isReady());

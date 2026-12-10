@@ -5,6 +5,8 @@ package software.amazon.elasticache.integrations.session;
 
 import java.io.Closeable;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
@@ -25,7 +27,7 @@ import software.amazon.elasticache.integrations.exception.ElastiCacheIntegration
  */
 class ElastiCacheIntegrationsHandle implements Closeable {
 
-    private final ElastiCacheIntegrationsSession session;
+    private final ElastiCacheIntegrationsSessionPool pool;
     private final ElastiCacheIntegrationsInterceptor interceptor;
     private final ElastiCacheIntegrationsHttpClient httpClient;
     private final ManagedIamAuthProvider ownedAuthProvider;
@@ -33,14 +35,14 @@ class ElastiCacheIntegrationsHandle implements Closeable {
     private boolean closed = false;
 
     private ElastiCacheIntegrationsHandle(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             SdkHttpClient originClient,
             boolean ownsOriginClient,
             ManagedIamAuthProvider ownedAuthProvider) {
-        this.session = session;
+        this.pool = pool;
         this.interceptor =
                 new ElastiCacheIntegrationsInterceptor(
-                        session, originClient, ownsOriginClient, true, ownedAuthProvider);
+                        pool, originClient, ownsOriginClient, true, ownedAuthProvider);
         this.httpClient = interceptor.getHttpClient();
         this.ownedAuthProvider = ownedAuthProvider;
     }
@@ -64,12 +66,12 @@ class ElastiCacheIntegrationsHandle implements Closeable {
     }
 
     /**
-     * Get the underlying session.
+     * Get the first session in the pool, the only one when the pool size is 1.
      *
-     * @return the session
+     * @return the first session
      */
     public ElastiCacheIntegrationsSession getSession() {
-        return session;
+        return pool.sessions().get(0);
     }
 
     /**
@@ -86,7 +88,7 @@ class ElastiCacheIntegrationsHandle implements Closeable {
         if (closed) {
             throw new ElastiCacheIntegrationsError("Handle already closed");
         }
-        session.open();
+        pool.open();
         opened = true;
     }
 
@@ -112,7 +114,7 @@ class ElastiCacheIntegrationsHandle implements Closeable {
      *     is open
      */
     public boolean isOpen() {
-        return opened && !closed && session.isOpen();
+        return opened && !closed && pool.isOpen();
     }
 
     /**
@@ -135,6 +137,7 @@ class ElastiCacheIntegrationsHandle implements Closeable {
         private Map<String, Object> overrides;
         private int requestTimeoutMs = ElastiCacheIntegrationsConnector.DEFAULT_REQUEST_TIMEOUT_MS;
         private ReconnectPolicy reconnectPolicy = ReconnectPolicy.defaults();
+        private int connectionPoolSize = 1;
         private long stalenessDurationSeconds =
                 ElastiCacheIntegrationsSession.DEFAULT_STALENESS_DURATION_SECONDS;
         private SdkHttpClient originHttpClient;
@@ -287,6 +290,17 @@ class ElastiCacheIntegrationsHandle implements Closeable {
         }
 
         /**
+         * Set how many sessions, each with its own connection, requests are spread across (default: 1).
+         *
+         * @param connectionPoolSize the number of sessions, at least 1
+         * @return this builder
+         */
+        public Builder connectionPoolSize(int connectionPoolSize) {
+            this.connectionPoolSize = connectionPoolSize;
+            return this;
+        }
+
+        /**
          * Set a caller-managed HTTP client for origin fallback.
          *
          * <p>Cache does not close a caller-provided client.
@@ -332,22 +346,26 @@ class ElastiCacheIntegrationsHandle implements Closeable {
             boolean ownsOrigin = originHttpClient == null;
             try {
                 SSLContext resolvedSsl = ssl;
-                ElastiCacheIntegrationsSession session =
-                        new ElastiCacheIntegrationsSession(
-                                () ->
-                                        new ElastiCacheIntegrationsConnector(
-                                                host,
-                                                port,
-                                                resolvedSsl,
-                                                Math.toIntExact(reconnectPolicy.getConnectionTimeoutMs()),
-                                                requestTimeoutMs,
-                                                ElastiCacheIntegrationsConnector.DEFAULT_MAX_PENDING),
-                                resolvedAuthProvider,
-                                overrides,
-                                reconnectPolicy,
-                                stalenessDurationSeconds);
+                List<ElastiCacheIntegrationsSession> sessions = new ArrayList<>(connectionPoolSize);
+                for (int i = 0; i < connectionPoolSize; i++) {
+                    sessions.add(
+                            new ElastiCacheIntegrationsSession(
+                                    () ->
+                                            new ElastiCacheIntegrationsConnector(
+                                                    host,
+                                                    port,
+                                                    resolvedSsl,
+                                                    Math.toIntExact(reconnectPolicy.getConnectionTimeoutMs()),
+                                                    requestTimeoutMs,
+                                                    ElastiCacheIntegrationsConnector.DEFAULT_MAX_PENDING),
+                                    resolvedAuthProvider,
+                                    overrides,
+                                    reconnectPolicy,
+                                    stalenessDurationSeconds));
+                }
+                ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
                 origin = ownsOrigin ? ApacheHttpClient.create() : originHttpClient;
-                return new ElastiCacheIntegrationsHandle(session, origin, ownsOrigin, ownedAuthProvider);
+                return new ElastiCacheIntegrationsHandle(pool, origin, ownsOrigin, ownedAuthProvider);
             } catch (RuntimeException failure) {
                 if (ownsOrigin && origin != null) {
                     origin.close();
