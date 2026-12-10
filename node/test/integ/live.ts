@@ -5,7 +5,8 @@
 //
 // The tests need AWS credentials, an ElastiCache Serverless cache with DynamoDB caching enabled,
 // and a DynamoDB table with a string key named "id". The variable names match .env.example.
-// `npm test` skips the tests when the cache is not configured. `npm run test:live` fails
+// The `cached` client fails a GetItem, Query, Scan or BatchGetItem that reaches DynamoDB directly
+// instead of through the cache. `npm test` skips the tests when the cache is not configured. `npm run test:live` fails
 // instead, because vitest.live.config.ts provides `liveTestsRequired`. CI runs them only in
 // live-ci.yml.
 
@@ -29,8 +30,40 @@ declare module "vitest" {
   }
 }
 
-export const SEED_VISIBLE_TIMEOUT_MS = 5000;
-const SEED_POLL_INTERVAL_MS = 10;
+export const ORIGIN_SETTLE_TIMEOUT_MS = 5000;
+const ORIGIN_POLL_INTERVAL_MS = 10;
+
+/** Operations the live cache serves. `cached` fails one that reaches DynamoDB directly. */
+const CACHED_OPERATIONS = new Set(["GetItem", "Query", "Scan", "BatchGetItem"]);
+
+type HttpRequest = { headers: Record<string, string> };
+type RequestHandler = { handle(request: HttpRequest, ...rest: unknown[]): Promise<unknown> };
+
+/**
+ * Wraps a request handler so a cached operation that falls back fails. `install()` calls the
+ * handler it wraps only when the cache did not serve the request, so a call here means the client
+ * sent the request to DynamoDB itself. Writes still go through.
+ */
+function refuseDirectReads<T extends object>(handler: T): T {
+  return new Proxy(handler, {
+    get(target, property) {
+      if (property === "handle") {
+        return (request: HttpRequest, ...rest: unknown[]) => {
+          const name = Object.keys(request.headers).find(
+            (key) => key.toLowerCase() === "x-amz-target",
+          );
+          const operation = (name === undefined ? "" : request.headers[name]!).split(".").pop()!;
+          if (CACHED_OPERATIONS.has(operation)) {
+            throw new Error(`${operation} went to DynamoDB directly instead of through the cache`);
+          }
+          return (target as unknown as RequestHandler).handle(request, ...rest);
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 export type Item = Record<string, AttributeValue>;
 
@@ -122,6 +155,7 @@ export function useLive(): () => Live {
     }
     const origin = new DynamoDBClient({ region: settings.region });
     const cached = new DynamoDBClient({ region: settings.region });
+    cached.config.requestHandler = refuseDirectReads(cached.config.requestHandler);
     live = { settings, origin, cached };
     await install({
       client: cached,
@@ -186,16 +220,24 @@ export class Items {
   async seed(suffix: string, attributes: Item = {}): Promise<Item> {
     const item = this.new(suffix, attributes);
     await this.origin.send(new PutItemCommand({ TableName: this.table, Item: item }));
-    const deadline = Date.now() + SEED_VISIBLE_TIMEOUT_MS;
-    while ((await this.origin.send(new GetItemCommand(this.key(item)))).Item === undefined) {
+    await this.waitForOrigin(item, true);
+    return item;
+  }
+
+  /** Waits until a normal, eventually consistent DynamoDB read finds `item` or misses it. */
+  private async waitForOrigin(item: Item, present: boolean): Promise<void> {
+    const deadline = Date.now() + ORIGIN_SETTLE_TIMEOUT_MS;
+    const found = async () =>
+      (await this.origin.send(new GetItemCommand(this.key(item)))).Item !== undefined;
+    while ((await found()) !== present) {
       if (Date.now() > deadline) {
+        const state = present ? "return" : "stop returning";
         throw new Error(
-          `DynamoDB did not return ${item.id!.S} within ${SEED_VISIBLE_TIMEOUT_MS / 1000} s of writing it`,
+          `DynamoDB did not ${state} ${item.id!.S} within ${ORIGIN_SETTLE_TIMEOUT_MS} ms of the write`,
         );
       }
-      await new Promise((resolve) => setTimeout(resolve, SEED_POLL_INTERVAL_MS));
+      await new Promise((resolve) => setTimeout(resolve, ORIGIN_POLL_INTERVAL_MS));
     }
-    return item;
   }
 
   /** The TableName and Key arguments for a GetItem or DeleteItem on `item`. */
@@ -211,12 +253,18 @@ export class Items {
     return response.Item;
   }
 
-  /** Deletes an item straight from DynamoDB, so only the cache still has it. */
+  /**
+   * Deletes an item straight from DynamoDB, so only the cache still has it.
+   *
+   * Waits until a normal read misses the item too. A cached read that still returns it is then a
+   * cache hit, not a cache miss that read stale data from DynamoDB.
+   */
   async deleteFromOrigin(item: Item): Promise<void> {
     await this.origin.send(new DeleteItemCommand(this.key(item)));
     if ((await this.stored(item)) !== undefined) {
       throw new Error(`DynamoDB still contains ${item.id!.S} after deleting it`);
     }
+    await this.waitForOrigin(item, false);
   }
 
   async cleanup(): Promise<void> {
