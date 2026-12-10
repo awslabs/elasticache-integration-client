@@ -1,0 +1,100 @@
+name: Live CI
+
+# Runs the tests marked `live` against a live ElastiCache Serverless cache and DynamoDB table, on
+# a self-hosted runner in the cache's VPC.
+#
+# Pushes to main and release branches and manual runs use the AWS_ACTIONS environment. Pull
+# requests use the AWS_ACTIONS_PR environment, which needs a maintainer's approval. Pull requests
+# from forks skip the job. The workflow is not a required check.
+#
+# Pull requests trigger `pull_request_target`, so the workflow file always comes from main and a
+# pull request cannot change which runner, environment or fork check its job gets. The runner's
+# pre-job hook fails every job except this workflow on main or a release branch. The approval
+# covers the head commit named in the event, which is the commit the job checks out. A change to
+# this file takes effect after it merges.
+#
+# Both environments set AWS_REGION, LIVE_TEST_ROLE_ARN, ELASTICACHE_CACHE_HOST,
+# ELASTICACHE_CACHE_NAME and ELASTICACHE_TABLE_NAME.
+on:
+  push:
+    branches: [main, "release-*"]
+    paths:
+      - python/**
+      - .github/workflows/live-ci.yml
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - python/**
+      - .github/workflows/live-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per pull request or branch. A new push to a pull request cancels its older run.
+concurrency:
+  group: live-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+
+env:
+  FORCE_COLOR: "1"
+  PY_COLORS: "1"
+
+jobs:
+  python:
+    name: python
+    # Skips pull requests from forks, which get no OIDC token.
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, eic-live]
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: python
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
+      ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
+      ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # `pull_request_target` checks out main by default. Test the approved pull request commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.LIVE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install package with test extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[test]'
+
+      # `-m live` makes a missing variable fail the run instead of skipping the tests.
+      # --no-cov because the live tests alone cannot reach the coverage floor.
+      - name: Run live tests
+        run: python -m pytest -m live --no-cov -ra --junitxml=test-results-live.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-live-python
+          path: python/test-results-live.xml
+          retention-days: 7
