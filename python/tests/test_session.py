@@ -869,9 +869,22 @@ def test_parse_endpoint_valid(endpoint, expected):
 
 @pytest.mark.parametrize(
     "bad",
-    ["", "noport", "host:", ":6379", "host:0", "host:70000", "host:abc"],
+    [None, 6379, "", "noport", "host:", ":6379", "host:0", "host:70000", "host:abc"],
 )
 def test_parse_endpoint_invalid(bad):
-    """Malformed endpoints (empty, no port, empty port, empty host, port 0, port > 65535, non-numeric port) are rejected."""
+    """Malformed endpoints (not a string, empty, no port, empty port, empty host, port 0, port > 65535, non-numeric port) are rejected."""
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         parse_endpoint(bad)
+
+
+def test_parse_endpoint_not_a_string():
+    with pytest.raises(
+        ElastiCacheIntegrationsConfigError, match="^endpoint must be a string, got int$"
+    ):
+        parse_endpoint(6379)
+
+
+@pytest.mark.parametrize("missing", [None, ""])
+def test_parse_endpoint_missing(missing):
+    with pytest.raises(ElastiCacheIntegrationsConfigError, match="^endpoint is required$"):
+        parse_endpoint(missing)

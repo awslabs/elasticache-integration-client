@@ -17,7 +17,10 @@ from aws_elasticache_integration_client.auth import (
     ManagedIamAuthTokenProvider,
     build_cache_auth_provider,
 )
-from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsError
+from aws_elasticache_integration_client.exceptions import (
+    ElastiCacheIntegrationsConfigError,
+    ElastiCacheIntegrationsError,
+)
 
 FIRST_ACCESS_KEY = "AKIAIOSFODNN7EXAMPLE"
 ROTATED_ACCESS_KEY = "ASIAROTATEDCREDENTIAL"
@@ -107,11 +110,31 @@ class TestBuildCacheAuthProvider:
         finally:
             provider.close()
 
-    def test_missing_cache_name_raises(self):
-        with pytest.raises(ElastiCacheIntegrationsError, match="cache_name is required"):
+    @pytest.mark.parametrize("cache_name", [None, ""])
+    def test_missing_cache_name_raises_config_error(self, cache_name):
+        with pytest.raises(ElastiCacheIntegrationsConfigError, match="cache_name is required"):
             build_cache_auth_provider(
-                cache_name=None, region="us-east-1", credentials=fake_credentials()
+                cache_name=cache_name, region="us-east-1", credentials=fake_credentials()
             )
+
+    @pytest.mark.parametrize("cache_name", [123, ["my-cache"]])
+    def test_non_string_cache_name_raises_config_error(self, cache_name):
+        with pytest.raises(ElastiCacheIntegrationsConfigError, match="cache_name must be a string"):
+            build_cache_auth_provider(
+                cache_name=cache_name, region="us-east-1", credentials=fake_credentials()
+            )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "parameter"),
+        [
+            ({"cache_name": "bad name!"}, "'cache_name'"),
+            ({"cache_name": "my-cache", "user_id": "bad user!"}, "'user_id'"),
+        ],
+    )
+    def test_badly_formatted_name_raises_config_error(self, kwargs, parameter):
+        with pytest.raises(ElastiCacheIntegrationsConfigError) as raised:
+            build_cache_auth_provider(**kwargs, region="us-east-1", credentials=fake_credentials())
+        assert str(raised.value).startswith(f"Invalid value for parameter {parameter}")
 
     def test_rejects_refresh_outside_toolkit_safety_margin(self):
         with pytest.raises(ElastiCacheIntegrationsError, match="refresh_after"):
@@ -160,4 +183,5 @@ def test_toolkit_input_errors_reach_the_caller(manager_class, toolkit_error):
         credentials=fake_credentials(),
     ).value
 
-    assert str(error) == str(toolkit_error)
+    # The toolkit's parameter name is replaced with the option the caller passed.
+    assert str(error) == str(toolkit_error).replace("'serverless_cache_name'", "'cache_name'")

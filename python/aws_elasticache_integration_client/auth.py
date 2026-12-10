@@ -14,10 +14,14 @@ from __future__ import annotations
 from botocore.credentials import Credentials
 from developer_toolkit_elasticache import (
     ElastiCacheIAMAuthTokenManager,
+    InvalidParameterError,
     ToolkitInputError,
 )
 
-from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsError
+from aws_elasticache_integration_client.exceptions import (
+    ElastiCacheIntegrationsConfigError,
+    ElastiCacheIntegrationsError,
+)
 
 #: Default ElastiCache IAM user for Public Endpoint caches.
 DEFAULT_USER_ID = "default.iam-user"
@@ -78,8 +82,12 @@ def build_cache_auth_provider(
     cache is authenticated as the same principal and rotation is preserved: the toolkit
     re-reads them for every token it signs.
     """
-    if not cache_name:
-        raise ElastiCacheIntegrationsError("cache_name is required for IAM authentication.")
+    if cache_name is None or cache_name == "":
+        raise ElastiCacheIntegrationsConfigError("cache_name is required for IAM authentication.")
+    if not isinstance(cache_name, str):
+        raise ElastiCacheIntegrationsConfigError(
+            f"cache_name must be a string, got {type(cache_name).__name__}"
+        )
     kwargs = {
         "serverless_cache_name": cache_name,
         "user_id": user_id or DEFAULT_USER_ID,
@@ -90,6 +98,9 @@ def build_cache_auth_provider(
         kwargs["refresh_after"] = token_refresh_delay
     try:
         manager = ElastiCacheIAMAuthTokenManager(**kwargs)
+    except InvalidParameterError as exc:
+        message = str(exc).replace("'serverless_cache_name'", "'cache_name'")
+        raise ElastiCacheIntegrationsConfigError(message) from exc
     except Exception as exc:
         raise _to_elasticache_integrations_error(
             exc, "Failed to initialize IAM token auto-refresh"

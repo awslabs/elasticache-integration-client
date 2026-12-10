@@ -608,6 +608,25 @@ describe("install", () => {
     expect(mocks.sessionConstructor).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["endpoint", undefined, "endpoint is required"],
+    ["endpoint", null, "endpoint is required"],
+    ["endpoint", "", "endpoint is required"],
+    ["endpoint", 6379, "endpoint must be a string, got number"],
+    ["cacheName", undefined, "cacheName is required"],
+    ["cacheName", null, "cacheName is required"],
+    ["cacheName", "", "cacheName is required"],
+    ["cacheName", 42, "cacheName must be a string, got number"],
+  ])("rejects an unusable %s %j", async (name, value, message) => {
+    setup();
+
+    const result = install({ client: new FakeClient(), ...options, [name]: value as never });
+    await expect(result).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
+    await expect(result).rejects.toThrow(message);
+    expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    expect(mocks.sessionConstructor).not.toHaveBeenCalled();
+  });
+
   it.each([0, "", "false", null])("rejects a non-boolean verify %j", async (verify) => {
     setup();
 

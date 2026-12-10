@@ -15,7 +15,7 @@ import type {
 } from "@aws/developer-toolkit-elasticache";
 import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@smithy/types";
 
-import { ElastiCacheIntegrationsError } from "./errors.js";
+import { ElastiCacheIntegrationsConfigError, ElastiCacheIntegrationsError } from "./errors.js";
 import { loadToolkit, type ToolkitModule } from "./toolkit-loader.js";
 
 /** SigV4 presign expiry used by the ElastiCache toolkit. */
@@ -238,6 +238,12 @@ export async function buildCacheAuthProvider(
       close: () => manager.close(),
     });
   } catch (error) {
+    if (error instanceof toolkit.InvalidParameterError) {
+      throw new ElastiCacheIntegrationsConfigError(
+        error.message.replace("'serverlessCacheName'", "'cacheName'"),
+        { cause: error },
+      );
+    }
     throw toCacheError(error, toolkit);
   }
 }

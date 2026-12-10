@@ -193,6 +193,8 @@ except ElastiCacheIntegrationsError:
     pass  # ddb is unchanged: it runs without the cache
 ```
 
+Before it connects, `install` raises `ElastiCacheIntegrationsConfigError`, which extends `ElastiCacheIntegrationsError` and `ValueError`, when an argument is missing or not usable, such as an `endpoint` or `cache_name` that is `None` or empty.
+
 ## Authentication
 
 The client signs in to the cache with an IAM authentication token, using the region and credentials of the boto3 client you pass to `install`. See the [Configuration example](#example) for a client with its own profile. The cache is accessed as the same identity as your DynamoDB requests, and credential rotation (SSO, assumed roles, container and instance credentials) keeps working.
