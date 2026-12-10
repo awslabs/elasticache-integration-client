@@ -217,7 +217,7 @@ describe("install", () => {
           ...options,
           clientConfiguration: { connectionPoolSize: value as never },
         }),
-      ).rejects.toThrow("connectionPoolSize must be a positive number of connections");
+      ).rejects.toThrow("connectionPoolSize must be a whole number of at least 1");
 
       expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
     },

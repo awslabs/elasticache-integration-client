@@ -227,7 +227,7 @@ function resolveClientConfiguration(
   }
   if (!Number.isInteger(connectionPoolSize) || connectionPoolSize < 1) {
     throw new ElastiCacheIntegrationsConfigError(
-      "connectionPoolSize must be a positive number of connections",
+      "connectionPoolSize must be a whole number of at least 1",
     );
   }
   let copiedOverrides: Readonly<Record<string, unknown>>;
