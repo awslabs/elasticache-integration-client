@@ -61,6 +61,7 @@ jobs:
     outputs:
       python: ${{ steps.filter.outputs.python }}
       node: ${{ steps.filter.outputs.node }}
+      java: ${{ steps.filter.outputs.java }}
     steps:
       - name: Detect changed clients
         id: filter
@@ -70,7 +71,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          clients="python node"
+          clients="python node java"
           if [ "$EVENT_NAME" != "pull_request_target" ]; then
             for client in $clients; do echo "$client=true" >> "$GITHUB_OUTPUT"; done
             exit 0
@@ -201,10 +202,8 @@ jobs:
 
   java:
     name: java
-    # Skips pull requests from forks, which get no OIDC token.
-    if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    if: needs.changes.outputs.java == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
     environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
