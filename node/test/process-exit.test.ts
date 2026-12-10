@@ -44,7 +44,11 @@ afterAll(async () => {
 async function expectScriptToExit(
   cache: MockCache,
   script: string,
-  { connectionTimeout = 1_000, processTimeout = 8_000 } = {},
+  {
+    connectionTimeout = 1_000,
+    processTimeout = 8_000,
+    connectionPoolSize = undefined as number | undefined,
+  } = {},
 ): Promise<void> {
   await cache.start();
   try {
@@ -69,7 +73,9 @@ async function expectScriptToExit(
             endpoint: ${JSON.stringify(cache.endpoint)},
             cacheName: "test-cache",
             caCerts: ${JSON.stringify(caCerts)},
-            clientConfiguration: { connectionTimeout: ${connectionTimeout}, fallbackDuration: 0 },
+            clientConfiguration: { connectionTimeout: ${connectionTimeout}, fallbackDuration: 0${
+              connectionPoolSize === undefined ? "" : `, connectionPoolSize: ${connectionPoolSize}`
+            } },
           });
           const getItem = (abortSignal) => client.send(
             new GetItemCommand({ TableName: "Users", Key: { id: { S: "42" } } }),
@@ -106,6 +112,23 @@ it("exits with an idle TLS cache connection after receiving a deferred reply", a
       const result = await getItem();
       assert.equal(result.Item.id.S, "42");
     `,
+    // sendPush writes to the cache's first socket, so the reply needs a pool of one.
+    { connectionPoolSize: 1 },
+  );
+}, 10_000);
+
+it("exits with idle connections in a pool of 32", async () => {
+  const cache = new MockCache({
+    tls: true,
+    config: { predicates: [{ expr: "operation == 'GetItem'", vars: {} }] },
+  });
+  await expectScriptToExit(
+    cache,
+    `
+      await connect();
+      await getItem();
+    `,
+    { connectionPoolSize: 32 },
   );
 }, 10_000);
 
@@ -125,6 +148,8 @@ it("exits during reconnect backoff after a request waits out the outage", async 
       await assert.rejects(getItem(), { name: "ElastiCacheIntegrationsConnectionLost" });
       await assert.rejects(getItem(), { name: "ElastiCacheIntegrationsCacheUnavailable" });
     `,
+    // The scenario stops the cache's only connection, so it needs a pool of one.
+    { connectionPoolSize: 1 },
   );
 }, 10_000);
 
@@ -152,7 +177,7 @@ it.each(["hello", "aws.config"])(
         await assert.rejects(getItem(AbortSignal.timeout(1_000)), { name: "AbortError" });
       `,
       // Let the request abort while the reconnect attempt is still waiting for its reply.
-      { connectionTimeout: 10_000, processTimeout: 4_000 },
+      { connectionTimeout: 10_000, processTimeout: 4_000, connectionPoolSize: 1 },
     );
     expect(attempts).toBe(2);
   },

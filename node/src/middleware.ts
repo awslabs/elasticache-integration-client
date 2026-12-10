@@ -38,7 +38,7 @@ import {
 import { ElastiCacheIntegrationsRequest, RequestMetadata } from "./models.js";
 import type { ElastiCacheIntegrationsResponse } from "./models.js";
 import { sanitizeEndpoint } from "./session.js";
-import type { ElastiCacheIntegrationsSession } from "./session.js";
+import type { ElastiCacheIntegrationsSessionPool } from "./session-pool.js";
 
 const CACHE_MIDDLEWARE = "elastiCacheIntegrations";
 /**
@@ -194,7 +194,7 @@ type SendRequest = (
  */
 export function cacheRequestHandler<THandler extends object>(
   handler: THandler,
-  session: ElastiCacheIntegrationsSession,
+  pool: ElastiCacheIntegrationsSessionPool,
   routed: WeakMap<object, ElastiCacheIntegrationsRequest>,
 ): THandler {
   const send: SendRequest = (httpRequest, options) =>
@@ -204,6 +204,8 @@ export function cacheRequestHandler<THandler extends object>(
     if (request === undefined) return send(httpRequest, options);
     routed.delete(httpRequest);
     const next = () => send(httpRequest, options);
+    // Every decision below reads this session, the one that serves the request.
+    const session = pool.next();
 
     try {
       const response = await session.request(request, options ?? {});
@@ -286,7 +288,7 @@ export class ElastiCacheIntegrationsHandle {
 
   constructor(
     readonly sdkClient: ElastiCacheIntegrationsCompatibleClient,
-    readonly session: ElastiCacheIntegrationsSession,
+    readonly pool: ElastiCacheIntegrationsSessionPool,
     private readonly service: string,
   ) {
     this.install();
@@ -314,14 +316,14 @@ export class ElastiCacheIntegrationsHandle {
     const config = this.sdkClient.config;
     const original = Object.getOwnPropertyDescriptor(config, "requestHandler");
     let sdkHandler = config.requestHandler;
-    let wrapped = cacheRequestHandler(sdkHandler, this.session, routed);
+    let wrapped = cacheRequestHandler(sdkHandler, this.pool, routed);
     Object.defineProperty(config, "requestHandler", {
       configurable: true,
       enumerable: original?.enumerable ?? true,
       get: () => wrapped,
       set: (handler: object) => {
         sdkHandler = handler;
-        wrapped = cacheRequestHandler(handler, this.session, routed);
+        wrapped = cacheRequestHandler(handler, this.pool, routed);
       },
     });
     return () => {
@@ -342,7 +344,7 @@ export class ElastiCacheIntegrationsHandle {
     clearCachedHandlers(this.sdkClient);
     this.sdkClient.destroy = this.sdkDestroy!;
     Reflect.deleteProperty(this.sdkClient, HANDLE);
-    this.session.destroy();
+    this.pool.destroy();
     this.installed = false;
   }
 

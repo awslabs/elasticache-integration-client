@@ -24,6 +24,10 @@ import {
   parseEndpoint,
   ElastiCacheIntegrationsSession,
 } from "./session.js";
+import { ElastiCacheIntegrationsSessionPool } from "./session-pool.js";
+
+/** Connections to the cache. One event loop runs them all, so more do not raise throughput. */
+const DEFAULT_CONNECTION_POOL_SIZE = 1;
 
 /**
  * Configuration for a ElastiCacheIntegrations client. All fields are optional and use defaults
@@ -80,6 +84,14 @@ export interface ElastiCacheIntegrationsClientConfiguration {
    * @see https://github.com/aws/developer-toolkit-elasticache/tree/main/node#caching-and-background-refresh
    */
   iamTokenRefreshDelay?: number;
+  /**
+   * How many connections to the cache the client opens. Each has its own reconnect loop, cache
+   * policy refresh and sign-in. Must be a whole number of at least 1. Defaults to 1. More
+   * connections do not help in Node.js, where one event loop thread runs every connection.
+   * They lower throughput and do not shorten the wait behind a large reply. Requests are assigned
+   * in turn, not by load.
+   */
+  connectionPoolSize?: number;
 }
 
 interface ElastiCacheIntegrationsInstallOptions<TClient extends InstallableClient> {
@@ -122,6 +134,7 @@ const CLIENT_CONFIGURATION_FIELDS: ReadonlySet<string> = new Set([
   "cachePolicyOverrides",
   "cachePolicyTimeout",
   "iamTokenRefreshDelay",
+  "connectionPoolSize",
 ]);
 
 /** The part of an AWS SDK v3 client that install() reads. */
@@ -140,6 +153,7 @@ interface InitializeOptions {
   connectionTimeoutMs: number;
   cachePolicyOverrides: Readonly<Record<string, unknown>>;
   stalenessDurationMs: number;
+  connectionPoolSize: number;
 }
 
 /**
@@ -155,6 +169,7 @@ interface ResolvedClientConfiguration {
   cachePolicyOverrides: Readonly<Record<string, unknown>>;
   stalenessDurationMs: number;
   iamTokenRefreshDelay?: number;
+  connectionPoolSize: number;
 }
 
 /**
@@ -187,6 +202,7 @@ function resolveClientConfiguration(
     cachePolicyOverrides = {},
     cachePolicyTimeout,
     iamTokenRefreshDelay,
+    connectionPoolSize = DEFAULT_CONNECTION_POOL_SIZE,
   } = configuration;
   const requestTimeoutMs = timerMs("cacheRequestTimeout", cacheRequestTimeout);
   const connectionTimeoutMs = timerMs("connectionTimeout", connectionTimeout);
@@ -209,6 +225,11 @@ function resolveClientConfiguration(
         `than ${MAX_IAM_TOKEN_REFRESH_DELAY}, or undefined to use the toolkit default`,
     );
   }
+  if (!Number.isInteger(connectionPoolSize) || connectionPoolSize < 1) {
+    throw new ElastiCacheIntegrationsConfigError(
+      "connectionPoolSize must be a whole number of at least 1",
+    );
+  }
   let copiedOverrides: Readonly<Record<string, unknown>>;
   try {
     // Copied through the same serializer the aws.config handshake uses, so a value it would
@@ -228,6 +249,7 @@ function resolveClientConfiguration(
       : { fallbackDurationMs: fallbackDurationMs(fallbackDuration) }),
     cachePolicyOverrides: copiedOverrides,
     stalenessDurationMs: stalenessDurationMs(cachePolicyTimeout),
+    connectionPoolSize,
     ...(iamTokenRefreshDelay === undefined ? {} : { iamTokenRefreshDelay }),
   };
 }
@@ -262,9 +284,9 @@ function stalenessDurationMs(seconds: number | undefined): number {
 }
 
 /**
- * Bring up a ElastiCacheIntegrationsSession for an SDK client and install interception.
+ * Bring up a pool of ElastiCacheIntegrationsSession for an SDK client and install interception.
  *
- * The session completes the authenticated HELLO 3 and aws.config handshakes
+ * Each session completes the authenticated HELLO 3 and aws.config handshakes
  * before middleware is installed, so the first intercepted request sees a
  * ready session.
  */
@@ -285,15 +307,12 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
     credentials: sdkClient.config.credentials,
     resolvedCredentials: options.resolvedCredentials,
   });
-  const connectorFactory = Object.assign(
-    () =>
-      new ElastiCacheIntegrationsConnector(host, port, {
-        ...options.connectorOptions,
-        authProvider,
-      }),
-    { close: () => authProvider.close() },
-  );
-  let session: ElastiCacheIntegrationsSession;
+  const connectorFactory = () =>
+    new ElastiCacheIntegrationsConnector(host, port, {
+      ...options.connectorOptions,
+      authProvider,
+    });
+  let pool: ElastiCacheIntegrationsSessionPool;
   try {
     const reconnectPolicy = {
       ...(options.fallbackDurationMs === undefined
@@ -302,23 +321,29 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
       connectionTimeoutMs: options.connectionTimeoutMs,
       stalenessDurationMs: options.stalenessDurationMs,
     };
-    session = new ElastiCacheIntegrationsSession(
-      connectorFactory,
-      options.cachePolicyOverrides,
-      reconnectPolicy,
+    // The sessions share the auth provider, which the pool closes once after all of them.
+    const sessions = Array.from(
+      { length: options.connectionPoolSize },
+      () =>
+        new ElastiCacheIntegrationsSession(
+          connectorFactory,
+          options.cachePolicyOverrides,
+          reconnectPolicy,
+        ),
     );
+    pool = new ElastiCacheIntegrationsSessionPool(sessions, () => authProvider.close());
   } catch (error) {
-    // The session owns the auth provider only once it exists.
+    // The pool owns the auth provider only once it exists.
     authProvider.close();
     throw error;
   }
+  // A failed open destroys the sessions and closes the auth provider itself.
+  await pool.open();
   try {
-    await session.open();
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, service);
-    return handle;
+    return new ElastiCacheIntegrationsHandle(sdkClient, pool, service);
   } catch (error) {
     try {
-      session.destroy();
+      pool.destroy();
     } catch {
       // Preserve the initialization error.
     }
@@ -467,5 +492,6 @@ export async function install<TClient extends InstallableClient>(
     connectionTimeoutMs: configuration.connectionTimeoutMs,
     cachePolicyOverrides: configuration.cachePolicyOverrides,
     stalenessDurationMs: configuration.stalenessDurationMs,
+    connectionPoolSize: configuration.connectionPoolSize,
   });
 }

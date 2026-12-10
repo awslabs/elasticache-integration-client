@@ -104,6 +104,7 @@ Fields of `clientConfiguration` (type `ElastiCacheIntegrationsClientConfiguratio
 | `cachePolicyOverrides` | none     | What to cache and for how long. See [Cache policy overrides](#cache-policy-overrides).                                                                                                 |
 | `cachePolicyTimeout`   | 3600     | How long, in seconds, the client keeps using a cache policy the cache has not confirmed. See [Cache policy timeout](#cache-policy-timeout).                                            |
 | `iamTokenRefreshDelay` | 300      | How long, in seconds, after a token is issued a replacement is signed in the background. 1 to 879. See [Authentication](#authentication).                                              |
+| `connectionPoolSize`   | 1        | How many connections to the cache the client opens, as a whole number of at least 1. See [Connections](#connections).                                                                  |
 
 ### Cache policy overrides
 
@@ -154,6 +155,16 @@ dynamodb.destroy();
 ## Request routing
 
 Requests for the tables and operations you choose in [`cachePolicyOverrides`](#cache-policy-overrides) go through the cache. Without overrides, all of them do. Every other request goes straight to DynamoDB, with no round trip to the cache.
+
+## Connections
+
+The client opens [`connectionPoolSize`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total.
+
+More connections do not help in Node.js. One event loop thread runs every connection, so more connections add timers, TLS connections and IAM sign-ins without adding capacity. A small request still waits behind a large reply that is being read, because the same thread reads both, so extra connections do not shorten that wait either. Keep the default of 1 for the highest throughput.
+
+Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background timers for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
+
+`install()` opens all the connections at the same time. If any one of them fails, `install()` closes them all and rejects with that failure, as [at startup](#reconnection-and-fallback) with one connection.
 
 ## Cache policy timeout
 
