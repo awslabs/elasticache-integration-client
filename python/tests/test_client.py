@@ -110,6 +110,27 @@ def test_client_can_be_installed_again_after_close(monkeypatch):
     _call(sdk_client)  # must not raise
 
 
+def test_close_captured_during_install_still_detaches_after_install(monkeypatch):
+    _patch_common(monkeypatch)
+    sdk_client = _sdk_client()
+    sdk_close = sdk_client.close
+    session = MagicMock()
+    captured_close = []
+
+    def connect(*args, **kwargs):
+        captured_close.append(sdk_client.close)
+        return session
+
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", connect)
+    _call(sdk_client)
+    captured_close[0]()
+
+    sdk_close.assert_called_once()
+    session.close.assert_called_once()
+    sdk_client.meta.events.unregister.assert_called_once()
+    assert sdk_client.close is sdk_close
+
+
 def test_client_closes_the_session_when_installing_the_hook_fails(monkeypatch):
     """A session owns a connection and background threads; a failed install must not leak them."""
     _, auth_provider = _patch_common(monkeypatch)

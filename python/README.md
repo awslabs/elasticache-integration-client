@@ -47,7 +47,7 @@ ddb.close()  # also disconnects the cache
 
 The only change to your application is the call to `install(...)`; see [Configuration](#configuration) for its options. It changes the client you pass in place and returns nothing. Everything else stays the same: you call DynamoDB exactly as before, and the ElastiCache Integrations layer in front of it serves what it can from the cache.
 
-`install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it raises instead of leaving a client that never caches.
+`install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it raises instead of leaving a client that never caches. If you call `close()` while installation is in progress, `install()` fails with `ElastiCacheIntegrationsConnectionError` and releases the cache resources it opened.
 
 ## How it works
 

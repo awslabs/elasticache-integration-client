@@ -372,6 +372,10 @@ export class MockCache {
     });
   }
 
+  get activeConnectionCount(): number {
+    return this.sockets.size;
+  }
+
   /** Stop accepting, close active sockets, and stop the test server. Idempotent. */
   async stop(): Promise<void> {
     for (const socket of this.sockets) socket.destroy();

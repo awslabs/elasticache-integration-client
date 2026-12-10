@@ -29,6 +29,8 @@ transport; ``test_close_lifecycle`` covers teardown explicitly.
 from __future__ import annotations
 
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 import boto3
@@ -36,6 +38,7 @@ import pytest
 from botocore.hooks import first_non_none_response
 
 import aws_elasticache_integration_client
+from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConnectionError
 from tests.mock import MockCache
 
 ITEM = {"id": {"S": "42"}, "name": {"S": "widget"}}
@@ -131,3 +134,48 @@ def test_close_lifecycle(cache, session):
     assert len(cache.requests) == requests_before  # nothing new reached the cache
 
     ddb.close()  # idempotent: second close is pure boto3, must not raise
+
+
+def test_close_during_install(cache, session, monkeypatch):
+    ddb = session.client("dynamodb")
+    sdk_close = ddb.close
+    handshake_started = threading.Event()
+    finish_handshake = threading.Event()
+    threads_before = set(threading.enumerate())
+    handle = cache.handle
+
+    def pause_config(command):
+        if command[0] == b"aws.config":
+            handshake_started.set()
+            assert finish_handshake.wait(timeout=5)
+        return handle(command)
+
+    monkeypatch.setattr(cache, "handle", pause_config)
+    with mock.patch.object(ddb._endpoint, "close", wraps=ddb._endpoint.close) as endpoint_close:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            installing = executor.submit(
+                aws_elasticache_integration_client.install,
+                client=ddb,
+                endpoint=cache.endpoint,
+                cache_name="test-cache",
+            )
+            try:
+                assert handshake_started.wait(timeout=5)
+                ddb.close()
+                endpoint_close.assert_called_once()
+            finally:
+                finish_handshake.set()
+
+            with pytest.raises(ElastiCacheIntegrationsConnectionError):
+                installing.result(timeout=5)
+
+    assert ddb.close == sdk_close
+    request = mock.Mock(method="POST", url="https://x/", headers={}, body=b"{}")
+    responses = ddb.meta.events.emit("before-send.dynamodb.GetItem", request=request)
+    assert first_non_none_response(responses) is None
+    assert cache.cache_command_log == ["hello", "aws.config"]
+    assert not [
+        thread
+        for thread in set(threading.enumerate()) - threads_before
+        if thread.name.startswith("aws-elasticache-integration-client-")
+    ]

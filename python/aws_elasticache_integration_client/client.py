@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from threading import Lock
 
 from botocore.client import BaseClient
 from botocore.credentials import Credentials
@@ -20,7 +21,10 @@ from aws_elasticache_integration_client.connection import (
     DEFAULT_REQUEST_TIMEOUT_MS,
     ElastiCacheIntegrationsConnector,
 )
-from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConfigError
+from aws_elasticache_integration_client.exceptions import (
+    ElastiCacheIntegrationsConfigError,
+    ElastiCacheIntegrationsConnectionError,
+)
 from aws_elasticache_integration_client.hooks import ElastiCacheIntegrationsHandle, installed_handle
 from aws_elasticache_integration_client.reconnect_policy import (
     DEFAULT_CONNECTION_TIMEOUT_MS,
@@ -34,6 +38,9 @@ from aws_elasticache_integration_client.session import (
 #: Upper bound for iam_token_refresh_delay, mirroring the toolkit's 20-second safety margin
 #: on the 15-minute token. The toolkit re-validates; this is the user-facing check.
 MAX_IAM_TOKEN_REFRESH_DELAY = 880
+
+_install_lock = Lock()
+_installing_clients: set[BaseClient] = set()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -191,24 +198,42 @@ def install(
             "boto3.client(service) or boto3.Session(...).client(service)"
         )
 
-    if installed_handle(client):
-        raise ElastiCacheIntegrationsConfigError(
-            "This boto3 client already has ElastiCache Integrations installed; install once "
-            "per client."
-        )
+    shutdown_error = None
+    installed_close = None
 
-    configuration = client_configuration or ElastiCacheIntegrationsClientConfiguration()
-    region = client.meta.region_name
-    if not region:
-        raise ElastiCacheIntegrationsConfigError(
-            "The boto3 client has no region, so the cache's IAM token cannot be signed. "
-            "Create the client with a region."
-        )
-    credentials = _client_credentials(client)
+    def close_during_install() -> None:
+        nonlocal shutdown_error
+        with _install_lock:
+            # A caller can fetch this method before the handoff and invoke it afterwards.
+            close = installed_close
+            if close is None:
+                shutdown_error = ElastiCacheIntegrationsConnectionError(
+                    "The boto3 client was closed during install()"
+                )
+                close = sdk_close
+        close()
+
+    with _install_lock:
+        if installed_handle(client) or client in _installing_clients:
+            raise ElastiCacheIntegrationsConfigError(
+                "This boto3 client already has an ElastiCache Integrations installation "
+                "in progress or installed; install once per client."
+            )
+        sdk_close = client.close
+        client.close = close_during_install
+        _installing_clients.add(client)
+
     auth_provider = None
     session = None
-
     try:
+        configuration = client_configuration or ElastiCacheIntegrationsClientConfiguration()
+        region = client.meta.region_name
+        if not region:
+            raise ElastiCacheIntegrationsConfigError(
+                "The boto3 client has no region, so the cache's IAM token cannot be signed. "
+                "Create the client with a region."
+            )
+        credentials = _client_credentials(client)
         host, port = parse_endpoint(endpoint)
         auth_provider = build_cache_auth_provider(
             cache_name=cache_name,
@@ -217,6 +242,9 @@ def install(
             credentials=credentials,
             token_refresh_delay=configuration.iam_token_refresh_delay,
         )
+        with _install_lock:
+            if shutdown_error is not None:
+                raise shutdown_error
 
         def connector_factory() -> ElastiCacheIntegrationsConnector:
             return ElastiCacheIntegrationsConnector(
@@ -241,11 +269,15 @@ def install(
             config_policy=ConfigPolicy(staleness_duration=configuration.cache_policy_timeout),
             close_callback=auth_provider.close,
         )
-        ElastiCacheIntegrationsHandle(client, session)
-    except BaseException:
+        with _install_lock:
+            if shutdown_error is not None:
+                raise shutdown_error
+            ElastiCacheIntegrationsHandle(client, session, sdk_close=sdk_close)
+            installed_close = client.close
+    except BaseException as error:
         # Bring-up failed (auth, the config handshake, or wiring). Close what we created — a
         # session owns a connection and background threads — and re-raise the original error.
-        # The client is the application's: it stays open, and stays usable without the cache.
+        # The application owns the SDK client and controls when it closes.
         if session:
             try:
                 session.close()
@@ -256,4 +288,13 @@ def install(
                 auth_provider.close()
             except Exception:
                 pass
+        with _install_lock:
+            if shutdown_error is not None and isinstance(error, Exception):
+                if shutdown_error is not error:
+                    raise shutdown_error from error
         raise
+    finally:
+        with _install_lock:
+            if client.close is close_during_install:
+                client.close = sdk_close
+            _installing_clients.remove(client)

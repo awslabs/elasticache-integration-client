@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 
+from collections.abc import Callable
 from io import BytesIO
 
 from aws_elasticache_integration_client.exceptions import (
@@ -159,15 +160,19 @@ def installed_handle(sdk_client: BaseClient) -> "ElastiCacheIntegrationsHandle |
 class ElastiCacheIntegrationsHandle:
     """Attaches ElastiCacheIntegrations to a boto3 client for the lifetime of the client."""
 
-    def __init__(self, sdk_client: BaseClient, session: ElastiCacheIntegrationsSession) -> None:
+    def __init__(
+        self,
+        sdk_client: BaseClient,
+        session: ElastiCacheIntegrationsSession,
+        *,
+        sdk_close: Callable[[], None] | None = None,
+    ) -> None:
         self._sdk_client = sdk_client
         self._session = session
-        self._sdk_close = sdk_client.close  # kept so _close can chain to the original
+        self._sdk_close = sdk_client.close if sdk_close is None else sdk_close
         sdk_client.meta.events.register(_BEFORE_SEND, self._handle, unique_id=_UNIQUE_ID)
-        sdk_client.close = (
-            self._close
-        )  # override so closing the client also tears ElastiCacheIntegrations down
         setattr(sdk_client, _HANDLE_ATTRIBUTE, self)
+        sdk_client.close = self._close
 
     def _close(self) -> None:
         """Replaces sdk_client.close: detach ElastiCacheIntegrations, close the session, then the client itself.

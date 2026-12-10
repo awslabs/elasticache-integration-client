@@ -8,6 +8,7 @@
 
 ### Fixes
 
+* Node.js and Python now release cache resources and fail `install()` with `ElastiCacheIntegrationsConnectionError` when the SDK client is shut down during installation ([#338](https://github.com/awslabs/elasticache-integration-client/issues/338)).
 * Java, Node.js, and .NET now decode negative RESP push counts as empty pushes and array counts below `-1` as empty arrays, matching Python ([#327](https://github.com/awslabs/elasticache-integration-client/issues/327)).
 * Java: A request that sets its own credentials provider or credentials identity provider in `overrideConfiguration` now goes straight to DynamoDB, even when `fallbackDurationSeconds` is `0`. Before, the cache served it with the `DynamoDbClient`'s credentials, so a request whose credentials IAM denies could still read and change items ([#294](https://github.com/awslabs/elasticache-integration-client/pull/294))
 * Java: When a request times out and the client drops the connection, the requests queued behind it now fail with `ElastiCacheIntegrationsConnectionLost` instead of the timed-out request's timeout error. The SDK can now retry those queued writes according to its configured retry policy, as in Python and Node.js ([#291](https://github.com/awslabs/elasticache-integration-client/pull/291))

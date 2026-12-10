@@ -13,6 +13,7 @@ import { createServer, type Server } from "node:http";
 import { install } from "../src/index.js";
 import {
   ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
   ElastiCacheIntegrationsConnectionLost,
 } from "../src/errors.js";
 import { MockCache, Reply } from "./mock-cache.js";
@@ -318,6 +319,85 @@ describe("public DynamoDB client", () => {
     }
   });
 
+  it("cleans up when the SDK client is destroyed during the cache handshake", async () => {
+    const cache = new MockCache({ tls: true });
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+    });
+    const sdkDestroy = vi.spyOn(dynamodb, "destroy");
+    const requestHandler = dynamodb.config.requestHandler;
+    const handle = cache.handle.bind(cache);
+    vi.spyOn(cache, "handle").mockImplementation((command) => {
+      if (command[0]?.toString() === "aws.config") dynamodb.destroy();
+      return handle(command);
+    });
+
+    await cache.start();
+    try {
+      await expect(
+        install({
+          client: dynamodb,
+          endpoint: cache.endpoint,
+          cacheName: "test-cache",
+          caCerts: CA_CERTS,
+        }),
+      ).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+
+      expect(cache.cacheCommandLog).toEqual(["hello", "aws.config"]);
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(dynamodb.destroy).toBe(sdkDestroy);
+      expect(dynamodb.config.requestHandler).toBe(requestHandler);
+      expect(dynamodb.middlewareStack.identify().join("\n")).not.toContain(
+        "elastiCacheIntegrations",
+      );
+      await vi.waitFor(() => {
+        expect(cache.activeConnectionCount).toBe(0);
+      });
+    } finally {
+      dynamodb.destroy();
+      await cache.stop();
+    }
+  });
+
+  it("tears down the cache through destroy captured during install", async () => {
+    const cache = new MockCache({ tls: true });
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+    });
+    const sdkDestroy = vi.spyOn(dynamodb, "destroy");
+    const requestHandler = dynamodb.config.requestHandler;
+
+    await cache.start();
+    try {
+      const installing = install({
+        client: dynamodb,
+        endpoint: cache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+      });
+      const destroy = dynamodb.destroy.bind(dynamodb);
+      await installing;
+      expect(cache.activeConnectionCount).toBe(1);
+
+      destroy();
+
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(dynamodb.destroy).toBe(sdkDestroy);
+      expect(dynamodb.config.requestHandler).toBe(requestHandler);
+      expect(dynamodb.middlewareStack.identify().join("\n")).not.toContain(
+        "elastiCacheIntegrations",
+      );
+      await vi.waitFor(() => {
+        expect(cache.activeConnectionCount).toBe(0);
+      });
+    } finally {
+      dynamodb.destroy();
+      await cache.stop();
+    }
+  });
+
   it("refuses a second install and keeps serving through the first", async () => {
     const onceCache = new MockCache({
       tls: true,
@@ -360,6 +440,9 @@ describe("public DynamoDB client", () => {
 
       // destroy() detaches, so the client can be installed into again.
       dynamodb.destroy();
+      expect(dynamodb.middlewareStack.identify().join("\n")).not.toContain(
+        "elastiCacheIntegrations",
+      );
       await install(installOptions);
       await expect(getItem()).resolves.toMatchObject({ Item: { id: { S: "value" } } });
       expect(onceCache.requests).toHaveLength(2);

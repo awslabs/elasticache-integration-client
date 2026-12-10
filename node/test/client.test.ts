@@ -9,7 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 import { constructStack } from "@smithy/core/client";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 
-import { ElastiCacheIntegrationsConfigError } from "../src/errors.js";
+import {
+  ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
+} from "../src/errors.js";
 
 const mocks = vi.hoisted(() => ({
   buildCacheAuthProvider: vi.fn(),
@@ -168,6 +171,36 @@ describe("install", () => {
     expect(mocks.session.open).toHaveBeenCalledOnce();
     expect(mocks.handleConstructor).toHaveBeenCalledWith(sdkClient, mocks.session, "dynamodb");
     expect(mocks.handle.install).toHaveBeenCalledOnce();
+  });
+
+  it("rejects when the SDK client is destroyed before region resolution finishes", async () => {
+    setup();
+    const sdkClient = new FakeClient();
+    const sdkDestroy = sdkClient.destroy;
+    const installing = install({ client: sdkClient, ...options });
+
+    sdkClient.destroy();
+    expect(sdkDestroy).toHaveBeenCalledOnce();
+
+    await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+    expect(sdkClient.destroy).toBe(sdkDestroy);
+    expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    expect(mocks.handleConstructor).not.toHaveBeenCalled();
+  });
+
+  it("closes the auth provider if destroy runs while it is being built", async () => {
+    setup();
+    const sdkClient = new FakeClient();
+    mocks.buildCacheAuthProvider.mockImplementationOnce(async () => {
+      sdkClient.destroy();
+      return generatedAuthProvider;
+    });
+
+    await expect(install({ client: sdkClient, ...options })).rejects.toBeInstanceOf(
+      ElastiCacheIntegrationsConnectionError,
+    );
+    expect(generatedAuthProvider.close).toHaveBeenCalledOnce();
+    expect(mocks.sessionConstructor).not.toHaveBeenCalled();
   });
 
   it("signs the cache token with the client's own credentials", async () => {
