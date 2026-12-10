@@ -521,6 +521,6 @@ def test_connection_pool_size_defaults_to_1():
 def test_client_configuration_rejects_unusable_connection_pool_size(bad):
     with pytest.raises(
         ElastiCacheIntegrationsConfigError,
-        match="connection_pool_size must be a positive number of connections",
+        match="connection_pool_size must be a whole number of at least 1",
     ):
         ElastiCacheIntegrationsClientConfiguration(connection_pool_size=bad)

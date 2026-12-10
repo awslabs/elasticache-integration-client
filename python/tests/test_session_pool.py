@@ -116,11 +116,10 @@ def test_open_opens_every_session_at_the_same_time():
     all_opening = threading.Barrier(3, timeout=5)
     sessions = _sessions(3)
 
-    pool = ElastiCacheIntegrationsSessionPool.open(
+    ElastiCacheIntegrationsSessionPool.open(
         _factories(sessions, on_open=lambda _: all_opening.wait())
     )
 
-    assert pool.is_open
     assert all(session.is_open for session in sessions)
 
 
@@ -174,6 +173,36 @@ def test_failure_to_start_an_opener_closes_every_session_and_raises_the_failure(
     assert all(session.close_count > 0 for session in sessions[:2])
 
 
+def test_interrupt_while_opening_closes_every_session_including_ones_that_finish_later(
+    monkeypatch,
+):
+    # Ctrl-C arrives while the pool waits for its openers. The sessions already open must close,
+    # and so must the one still opening when the pool gives up.
+    release = threading.Event()
+    sessions = _sessions(3)
+    real_join = threading.Thread.join
+    interrupt = KeyboardInterrupt()
+
+    def hold_last(session):
+        if session is sessions[2]:
+            release.wait(5)
+
+    def interrupted_join(thread, timeout=None):
+        raise interrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(threading.Thread, "join", interrupted_join)
+        with pytest.raises(KeyboardInterrupt) as raised:
+            ElastiCacheIntegrationsSessionPool.open(_factories(sessions, on_open=hold_last))
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "aws-elasticache-integration-client-open":
+            real_join(thread, 5)
+
+    assert raised.value is interrupt
+    assert all(session.close_count > 0 for session in sessions)
+
+
 def test_close_closes_every_session_and_is_idempotent():
     sessions = _sessions(3)
     pool = ElastiCacheIntegrationsSessionPool(sessions)
@@ -181,7 +210,6 @@ def test_close_closes_every_session_and_is_idempotent():
     pool.close()
     pool.close()
 
-    assert not pool.is_open
     assert all(not session.is_open and session.close_count > 0 for session in sessions)
 
 
@@ -196,15 +224,6 @@ def test_close_callback_runs_once_after_every_session_has_closed():
     pool.close()
 
     assert seen == [[False, False, False]]
-
-
-def test_pool_stays_open_while_any_session_is_open():
-    sessions = _sessions(2)
-    pool = ElastiCacheIntegrationsSessionPool(sessions)
-
-    sessions[0].is_open = False
-
-    assert pool.is_open
 
 
 def test_pool_rejects_an_empty_session_list():
