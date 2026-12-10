@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 
 import celpy
 from celpy import celtypes
@@ -38,6 +39,12 @@ logger = logging.getLogger(__name__)
 # the request being evaluated, so letting a cache-authored variable shadow it would let an expression
 # match a request it does not describe (a mis-route, the one failure mode this module must prevent).
 _CONTEXT_NAMES = frozenset({"service", "operation", "method", "url", "headers", "body"})
+
+# celpy builds its Lark parser on the first Environment(), without a lock, so sessions opening on
+# parallel threads each built their own. One environment, built at import, builds it once.
+# CELParser.parse keeps the text on the environment, so compiling takes a lock. Evaluating takes none.
+_ENVIRONMENT = celpy.Environment()
+_COMPILE_LOCK = threading.Lock()
 
 
 class CompiledPredicate:
@@ -99,7 +106,6 @@ def compile_predicates(raw_config: dict | None) -> list[CompiledPredicate]:
             partly applied: caching by the entries that happened to compile would route a different
             set of requests than the cache resolved.
     """
-    env = celpy.Environment()
     compiled: list[CompiledPredicate] = []
     for entry in _predicate_entries(raw_config):
         if not isinstance(entry, dict):
@@ -108,7 +114,8 @@ def compile_predicates(raw_config: dict | None) -> list[CompiledPredicate]:
         if not isinstance(expr, str):
             raise ElastiCacheIntegrationsConfigUnevaluable("Predicate entry has no string 'expr'")
         try:
-            program = env.program(env.compile(expr))
+            with _COMPILE_LOCK:
+                program = _ENVIRONMENT.program(_ENVIRONMENT.compile(expr))
         except celpy.CELParseError as exc:
             raise ElastiCacheIntegrationsConfigUnevaluable(
                 f"Predicate expression cannot be compiled: {expr!r}"

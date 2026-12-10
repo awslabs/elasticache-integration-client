@@ -30,10 +30,14 @@ from aws_elasticache_integration_client.session import (
     ElastiCacheIntegrationsSession,
     parse_endpoint,
 )
+from aws_elasticache_integration_client.session_pool import ElastiCacheIntegrationsSessionPool
 
 #: Upper bound for iam_token_refresh_delay, mirroring the toolkit's 20-second safety margin
 #: on the 15-minute token. The toolkit re-validates; this is the user-facing check.
 MAX_IAM_TOKEN_REFRESH_DELAY = 880
+
+#: Connections to the cache. One core runs the client, so more connections do not raise throughput.
+DEFAULT_CONNECTION_POOL_SIZE = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,6 +70,11 @@ class ElastiCacheIntegrationsClientConfiguration:
             toolkit signs a replacement in the background, while callers keep using the current
             token. Must be a whole number greater than 0 and less than 880. When omitted, the
             toolkit default of 300 seconds is used.
+        connection_pool_size: How many connections to the cache the client opens. Each has its
+            own reconnect loop, cache policy refresh and sign-in. Must be a whole number of at
+            least 1. Defaults to 1. More connections do not raise throughput in Python, where one
+            core runs the client. With more than one, a small request can go on a connection
+            other than the one reading a large reply. Requests are assigned in turn, not by load.
 
     Building the configuration raises :class:`~aws_elasticache_integration_client.exceptions.ElastiCacheIntegrationsConfigError` for a value
     that is not usable.
@@ -77,6 +86,7 @@ class ElastiCacheIntegrationsClientConfiguration:
     cache_policy_overrides: dict | None = None
     cache_policy_timeout: int = DEFAULT_STALENESS_DURATION
     iam_token_refresh_delay: int | None = None
+    connection_pool_size: int = DEFAULT_CONNECTION_POOL_SIZE
 
     def __post_init__(self) -> None:
         if type(self.cache_request_timeout) is not int or self.cache_request_timeout <= 0:
@@ -110,6 +120,10 @@ class ElastiCacheIntegrationsClientConfiguration:
             raise ElastiCacheIntegrationsConfigError(
                 "iam_token_refresh_delay must be a whole number of seconds greater than 0 and less "
                 f"than {MAX_IAM_TOKEN_REFRESH_DELAY}, or None to use the toolkit default"
+            )
+        if type(self.connection_pool_size) is not int or self.connection_pool_size < 1:
+            raise ElastiCacheIntegrationsConfigError(
+                "connection_pool_size must be a whole number of at least 1"
             )
 
 
@@ -206,7 +220,7 @@ def install(
         )
     credentials = _client_credentials(client)
     auth_provider = None
-    session = None
+    pool = None
 
     try:
         host, port = parse_endpoint(endpoint)
@@ -229,26 +243,32 @@ def install(
                 request_timeout_ms=configuration.cache_request_timeout,
             )
 
-        # The session connects (HELLO 3 handshake + aws.config exchange) before the hook is
-        # installed, so the first intercepted request already has a ready session.
-        session = ElastiCacheIntegrationsSession(
-            connector_factory,
-            overrides=deepcopy(configuration.cache_policy_overrides),
-            policy=ReconnectPolicy(
-                fallback_duration=configuration.fallback_duration,
-                connection_timeout_ms=configuration.connection_timeout,
-            ),
-            config_policy=ConfigPolicy(staleness_duration=configuration.cache_policy_timeout),
+        def session_factory() -> ElastiCacheIntegrationsSession:
+            return ElastiCacheIntegrationsSession(
+                connector_factory,
+                overrides=deepcopy(configuration.cache_policy_overrides),
+                policy=ReconnectPolicy(
+                    fallback_duration=configuration.fallback_duration,
+                    connection_timeout_ms=configuration.connection_timeout,
+                ),
+                config_policy=ConfigPolicy(staleness_duration=configuration.cache_policy_timeout),
+            )
+
+        # Each session connects (HELLO 3 handshake + aws.config exchange) before the hook is
+        # installed, so the first intercepted request already has a ready session. The sessions
+        # share the auth provider, which the pool closes once after all of them.
+        pool = ElastiCacheIntegrationsSessionPool.open(
+            [session_factory] * configuration.connection_pool_size,
             close_callback=auth_provider.close,
         )
-        ElastiCacheIntegrationsHandle(client, session)
+        ElastiCacheIntegrationsHandle(client, pool)
     except BaseException:
         # Bring-up failed (auth, the config handshake, or wiring). Close what we created — a
         # session owns a connection and background threads — and re-raise the original error.
         # The client is the application's: it stays open, and stays usable without the cache.
-        if session:
+        if pool:
             try:
-                session.close()
+                pool.close()
             except Exception:
                 pass
         if auth_provider:

@@ -106,6 +106,7 @@ Fields of `aws_elasticache_integration_client.ElastiCacheIntegrationsClientConfi
 | `cache_policy_overrides` | `None` | What to cache and for how long, as a `dict`. See [Cache policy overrides](#cache-policy-overrides). |
 | `cache_policy_timeout` | 3600 | How long the client keeps using a cache policy the cache has not confirmed, in whole seconds. See [Cache policy timeout](#cache-policy-timeout). |
 | `iam_token_refresh_delay` | `None` (300) | How long after a token is issued a replacement is signed in the background, in whole seconds. 1 to 879. See [Authentication](#authentication). |
+| `connection_pool_size` | 1 | How many connections to the cache the client opens, as a whole number of at least 1. See [Connections](#connections). |
 
 ### Cache policy overrides
 
@@ -155,6 +156,18 @@ ddb.close()
 ## Request routing
 
 Requests for the tables and operations you choose in [`cache_policy_overrides`](#cache-policy-overrides) go through the cache. Without overrides, all of them do. Every other request goes straight to DynamoDB, with no round trip to the cache.
+
+## Connections
+
+The client opens [`connection_pool_size`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total.
+
+More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity.
+
+Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. Requests take the connections in turn, not by load, so a small request can still wait behind a large reply, but less often.
+
+Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background threads for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
+
+`install` opens all the connections at the same time. If any one of them fails, `install` closes them all and raises that failure, as [at startup](#reconnection-and-fallback) with one connection.
 
 ## Cache policy timeout
 
