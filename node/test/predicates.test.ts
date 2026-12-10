@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ElastiCacheIntegrationsConfigUnevaluable } from "../src/errors.js";
 import { ElastiCacheIntegrationsRequest, RequestMetadata } from "../src/models.js";
@@ -233,6 +233,19 @@ describe("PredicateEvaluator", () => {
     expect(tableAllowlistEvaluator("Users").shouldRouteToCache(request("GetItem", body))).toBe(
       true,
     );
+  });
+
+  it("warns about a reserved policy variable using only its name", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      evaluator(predicate("true", { body: "ignored payload", options: { body: "nested value" } }));
+
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "Ignoring predicate variable 'body': reserved context name",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("uses all six request fields when policy variables share their names", () => {

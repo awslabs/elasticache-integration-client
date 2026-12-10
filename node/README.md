@@ -155,7 +155,7 @@ dynamodb.destroy();
 
 Requests for the tables and operations you choose in [`cachePolicyOverrides`](#cache-policy-overrides) go through the cache. Without overrides, all of them do. Every other request goes straight to DynamoDB, with no round trip to the cache.
 
-CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client ignores policy variables with these names.
+CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client logs a warning when it ignores a policy variable with a reserved name.
 
 ## Cache policy timeout
 

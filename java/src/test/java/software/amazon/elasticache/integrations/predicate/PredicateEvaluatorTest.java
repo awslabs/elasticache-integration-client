@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -15,6 +16,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
+import java.util.logging.StreamHandler;
 import org.junit.jupiter.api.Test;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConfigUnevaluable;
 import software.amazon.elasticache.integrations.model.ElastiCacheIntegrationsRequest;
@@ -258,6 +263,35 @@ class PredicateEvaluatorTest {
                         new RequestMetadata("dynamodb", "GetItem"));
 
         assertTrue(evaluator.shouldRouteToCache(request));
+    }
+
+    @Test
+    void warnsAboutAReservedPolicyVariableUsingOnlyItsName() {
+        Logger logger = Logger.getLogger(PredicateEvaluator.class.getName());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        StreamHandler handler = new StreamHandler(output, new SimpleFormatter());
+        handler.setLevel(Level.WARNING);
+        logger.addHandler(handler);
+        try {
+            PredicateEvaluator.compile(
+                    config(
+                            predicate(
+                                    "true",
+                                    vars(
+                                            "body",
+                                            "ignored payload",
+                                            "options",
+                                            singletonMap("body", "nested value")))));
+        } finally {
+            logger.removeHandler(handler);
+            handler.close();
+        }
+
+        String warning = new String(output.toByteArray(), StandardCharsets.UTF_8);
+        assertTrue(warning.contains("Ignoring predicate variable 'body': reserved context name"));
+        assertFalse(warning.contains("ignored payload"));
+        assertFalse(warning.contains("options"));
+        assertFalse(warning.contains("nested value"));
     }
 
     @Test

@@ -25,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Logger;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConfigUnevaluable;
 import software.amazon.elasticache.integrations.model.ElastiCacheIntegrationsRequest;
 import software.amazon.elasticache.integrations.model.RequestMetadata;
@@ -38,6 +39,7 @@ import software.amazon.elasticache.integrations.model.RequestMetadata;
  */
 public final class PredicateEvaluator {
 
+    private static final Logger LOGGER = Logger.getLogger(PredicateEvaluator.class.getName());
     private static final ObjectMapper OBJECT_MAPPER =
             new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final TypeReference<Map<String, Object>> MAP_TYPE =
@@ -191,6 +193,7 @@ public final class PredicateEvaluator {
             }
             String name = (String) entry.getKey();
             if (ignoredNames.contains(name)) {
+                LOGGER.warning("Ignoring predicate variable '" + name + "': reserved context name");
                 continue;
             }
             Object copiedValue = immutableJsonValue(entry.getValue());

@@ -47,7 +47,13 @@ function compilePredicate(entry: unknown): CompiledPredicate {
   }
   const variables = isRecord(entry.vars)
     ? Object.fromEntries(
-        Object.entries(entry.vars).filter(([name]) => !Object.hasOwn(REQUEST_VARIABLES, name)),
+        Object.entries(entry.vars).filter(([name]) => {
+          if (Object.hasOwn(REQUEST_VARIABLES, name)) {
+            console.warn(`Ignoring predicate variable '${name}': reserved context name`);
+            return false;
+          }
+          return true;
+        }),
       )
     : {};
 
