@@ -285,6 +285,7 @@ export function clientInstallation(
 export class PendingInstallation {
   private readonly sdkDestroy: () => void;
   private destroyed = false;
+  private installedDestroy: (() => void) | undefined;
   onDestroy: (() => void) | undefined;
 
   constructor(private readonly sdkClient: ElastiCacheIntegrationsCompatibleClient) {
@@ -307,10 +308,12 @@ export class PendingInstallation {
     }
   }
 
-  /** Restore the SDK method so the ready handle can take over synchronously. */
-  prepareToAttach(): void {
+  /** Let the ready handle take over from the startup wrapper. */
+  attach(installHandle: () => void): void {
     this.checkOpen();
     this.sdkClient.destroy = this.sdkDestroy;
+    installHandle();
+    this.installedDestroy = this.sdkClient.destroy;
   }
 
   release(): void {
@@ -321,6 +324,11 @@ export class PendingInstallation {
   }
 
   private readonly destroy = (): void => {
+    // A caller may capture this wrapper during startup and use it after the handoff.
+    if (this.installedDestroy) {
+      this.installedDestroy.call(this.sdkClient);
+      return;
+    }
     if (this.destroyed) return;
     this.destroyed = true;
     try {

@@ -408,6 +408,43 @@ describe("public DynamoDB client", () => {
     }
   });
 
+  it("tears down the cache through destroy captured during install", async () => {
+    const cache = new MockCache({ tls: true });
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+    });
+    const sdkDestroy = vi.spyOn(dynamodb, "destroy");
+    const requestHandler = dynamodb.config.requestHandler;
+
+    await cache.start();
+    try {
+      const installing = install({
+        client: dynamodb,
+        endpoint: cache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+      });
+      const destroyDuringInstall = dynamodb.destroy;
+      await installing;
+      expect(cache.activeConnectionCount).toBe(1);
+
+      destroyDuringInstall();
+      destroyDuringInstall();
+
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(dynamodb.destroy).toBe(sdkDestroy);
+      expect(dynamodb.config.requestHandler).toBe(requestHandler);
+      expect(dynamodb.middlewareStack.identify().join("\n")).not.toContain(
+        "elastiCacheIntegrations",
+      );
+      await vi.waitFor(() => expect(cache.activeConnectionCount).toBe(0));
+    } finally {
+      dynamodb.destroy();
+      await cache.stop();
+    }
+  });
+
   it("keeps caching after the application replaces the request handler", async () => {
     const cachingCache = new MockCache({
       tls: true,

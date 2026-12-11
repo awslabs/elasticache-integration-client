@@ -317,8 +317,9 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
   pending.onDestroy = () => session.destroy();
   try {
     await session.open();
-    pending.prepareToAttach();
-    new ElastiCacheIntegrationsHandle(sdkClient, session, service);
+    pending.attach(() => {
+      new ElastiCacheIntegrationsHandle(sdkClient, session, service);
+    });
   } catch (error) {
     try {
       session.destroy();
