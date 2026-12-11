@@ -26,7 +26,7 @@ During an outage, the client uses the last confirmed policy to identify requests
 
 If the wait expires, `Reconnect.FallbackDurationSeconds` determines how long eligible requests can go directly to DynamoDB. `null` (the default) allows fallback for the rest of the outage, a positive value allows that many seconds after the reconnect deadline, and `0` disables fallback for cache failures. A write sent directly to DynamoDB during fallback can leave cached data stale until its TTL expires.
 
-An `AUTH_ERROR` reply causes immediate reconnect and allows the rejected request to use the origin within the fallback policy. A timeout, connection loss in flight, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection is surfaced as an SDK-retryable transport error. The adapter never directly replays an ambiguous request to DynamoDB. The SDK owns any retry.
+An `AUTH_ERROR` reply causes immediate reconnect and allows the rejected request to use the origin within the fallback policy. A timeout, connection loss while waiting for capacity or a reply, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection is surfaced as an SDK-retryable transport error. The adapter never directly replays an ambiguous request to DynamoDB. The SDK owns any retry.
 
 `Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
 

@@ -38,11 +38,6 @@ internal static partial class OptionsValidator
 
         var reconnect = options.Reconnect ?? throw Invalid(nameof(options.Reconnect), "cannot be null");
         AtLeastOne(reconnect.AttemptTimeoutMs, "Reconnect.AttemptTimeoutMs");
-        if (reconnect.FallbackDurationSeconds is < 0)
-        {
-            throw Invalid("Reconnect.FallbackDurationSeconds", "cannot be negative");
-        }
-
         AtLeastOne(reconnect.BaseDelayMs, "Reconnect.BaseDelayMs");
         if (reconnect.MaxDelayMs < reconnect.BaseDelayMs)
         {
