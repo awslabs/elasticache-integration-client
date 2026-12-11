@@ -155,6 +155,8 @@ dynamodb.destroy();
 
 Requests for the tables and operations you choose in [`cachePolicyOverrides`](#cache-policy-overrides) go through the cache. Without overrides, all of them do. Every other request goes straight to DynamoDB, with no round trip to the cache.
 
+CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client logs a warning when it ignores a policy variable with a reserved name.
+
 ## Cache policy timeout
 
 The client confirms its cache policy with the cache periodically. If those confirmations fail, the client keeps using the last policy the cache confirmed. [`cachePolicyTimeout`](#configuration) limits how long: once a refresh fails after that much time without a confirmation, the client drops the connection and reconnects, which fetches a fresh policy. Meanwhile requests follow [Reconnection and fallback](#reconnection-and-fallback). A successful refresh restarts the window, so a healthy connection is never dropped.

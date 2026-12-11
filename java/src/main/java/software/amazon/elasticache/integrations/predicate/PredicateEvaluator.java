@@ -24,6 +24,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Logger;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConfigUnevaluable;
 import software.amazon.elasticache.integrations.model.ElastiCacheIntegrationsRequest;
 import software.amazon.elasticache.integrations.model.RequestMetadata;
@@ -37,6 +39,7 @@ import software.amazon.elasticache.integrations.model.RequestMetadata;
  */
 public final class PredicateEvaluator {
 
+    private static final Logger LOGGER = Logger.getLogger(PredicateEvaluator.class.getName());
     private static final ObjectMapper OBJECT_MAPPER =
             new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final TypeReference<Map<String, Object>> MAP_TYPE =
@@ -120,7 +123,8 @@ public final class PredicateEvaluator {
         if (!(expression instanceof String)) {
             throw new ElastiCacheIntegrationsConfigUnevaluable("Predicate entry has no string 'expr'");
         }
-        Map<String, Object> variables = stringKeyedMap(entry.get("vars"));
+        Map<String, Object> variables =
+                stringKeyedMap(entry.get("vars"), CONTEXT_VARIABLE_TYPES.keySet());
         if (variables == null) {
             throw new ElastiCacheIntegrationsConfigUnevaluable(
                     "Predicate entry has a non-string variable key");
@@ -139,16 +143,10 @@ public final class PredicateEvaluator {
                 CelCompilerFactory.standardCelCompilerBuilder()
                         .setStandardMacros(CelStandardMacro.STANDARD_MACROS);
         for (Map.Entry<String, CelType> contextVariable : CONTEXT_VARIABLE_TYPES.entrySet()) {
-            CelType type =
-                    variables.containsKey(contextVariable.getKey())
-                            ? SimpleType.DYN
-                            : contextVariable.getValue();
-            builder.addVar(contextVariable.getKey(), type);
+            builder.addVar(contextVariable.getKey(), contextVariable.getValue());
         }
         for (String name : variables.keySet()) {
-            if (!CONTEXT_VARIABLE_TYPES.containsKey(name)) {
-                builder.addVar(name, SimpleType.DYN);
-            }
+            builder.addVar(name, SimpleType.DYN);
         }
         CelCompiler compiler = builder.build();
         CelAbstractSyntaxTree ast = compiler.compile(expression).getAst();
@@ -184,7 +182,7 @@ public final class PredicateEvaluator {
         }
     }
 
-    private static Map<String, Object> stringKeyedMap(Object value) {
+    private static Map<String, Object> stringKeyedMap(Object value, Set<String> ignoredNames) {
         if (!(value instanceof Map)) {
             return Collections.emptyMap();
         }
@@ -193,18 +191,23 @@ public final class PredicateEvaluator {
             if (!(entry.getKey() instanceof String)) {
                 return null;
             }
+            String name = (String) entry.getKey();
+            if (ignoredNames.contains(name)) {
+                LOGGER.warning("Ignoring predicate variable '" + name + "': reserved context name");
+                continue;
+            }
             Object copiedValue = immutableJsonValue(entry.getValue());
             if (copiedValue == INVALID_JSON_VALUE) {
                 return null;
             }
-            copy.put((String) entry.getKey(), copiedValue);
+            copy.put(name, copiedValue);
         }
         return Collections.unmodifiableMap(copy);
     }
 
     private static Object immutableJsonValue(Object value) {
         if (value instanceof Map) {
-            Map<String, Object> copy = stringKeyedMap(value);
+            Map<String, Object> copy = stringKeyedMap(value, Collections.emptySet());
             return copy != null ? copy : INVALID_JSON_VALUE;
         }
         if (value instanceof List) {
