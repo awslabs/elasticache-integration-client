@@ -705,7 +705,11 @@ public class CacheRuntimeTests
         var hello = await server.ReadCommandAsync();
         Assert.Equal(5, hello.Length);
         Assert.Equal(["HELLO", "3", "AUTH", "default.iam-user"], hello[..4]);
-        Assert.StartsWith("test-cache/?Action=connect&User=default.iam-user&ResourceType=ServerlessCache", hello[4]);
+        Assert.StartsWith("test-cache/?", hello[4]);
+        var parameters = hello[4].Split('?', 2)[1].Split('&');
+        Assert.Contains("Action=connect", parameters);
+        Assert.Contains("User=default.iam-user", parameters);
+        Assert.Contains("ResourceType=ServerlessCache", parameters);
         return hello[4];
     }
 

@@ -5,12 +5,11 @@ using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
 
-public class SigV4PresignerTests
+public class IamAuthTokenProviderTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 17, 8, 30, 0, TimeSpan.Zero);
 
-    // Made by python/elasticache_integrations/auth.py with botocore 1.43.51 at Now; Node's SignatureV4 with a host
-    // header gives the same signatures.
+    // Reference signatures from botocore 1.43.51 at Now, also verified with Node SignatureV4.
     public static TheoryData<string, string, string, string, string, string?, string> Vectors => new()
     {
         {
@@ -27,58 +26,42 @@ public class SigV4PresignerTests
             + "&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
             + "&X-Amz-Signature=547c1161244e4b15484a427773684cbda918d3f20975acd6d60f990330283356"
         },
-        {
-            "cache-name-1", "user name+x/y=z", "ap-southeast-2", "AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "token/with+chars=",
-            "cache-name-1/?Action=connect&User=user%20name%2Bx%2Fy%3Dz&ResourceType=ServerlessCache&X-Amz-Algorithm=AWS4-HMAC-SHA256"
-            + "&X-Amz-Credential=AKIDEXAMPLE%2F20261017%2Fap-southeast-2%2Felasticache%2Faws4_request&X-Amz-Date=20261017T083000Z"
-            + "&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=token%2Fwith%2Bchars%3D"
-            + "&X-Amz-Signature=a9afe9a13d534f356756aac2da9d5e2d76d892a924aed5ae81ea25f8dcdb2881"
-        },
-        {
-            "my-cache", "us\u00e9r~*!", "us-east-1", "AKIDEXAMPLE", "secret", null,
-            "my-cache/?Action=connect&User=us%C3%A9r~%2A%21&ResourceType=ServerlessCache&X-Amz-Algorithm=AWS4-HMAC-SHA256"
-            + "&X-Amz-Credential=AKIDEXAMPLE%2F20261017%2Fus-east-1%2Felasticache%2Faws4_request&X-Amz-Date=20261017T083000Z"
-            + "&X-Amz-Expires=900&X-Amz-SignedHeaders=host"
-            + "&X-Amz-Signature=0c5b41fe117983e603a12cb4c7e56203a948c8e34a7e719b431bef6fdaf28661"
-        },
     };
 
     [Theory]
     [MemberData(nameof(Vectors))]
-    public void TokenMatchesReferenceVector(string cache, string user, string region, string accessKey, string secretKey, string? sessionToken, string expected)
+    public async Task TokenMatchesReferenceVector(string cache, string user, string region, string accessKey, string secretKey, string? sessionToken, string expected)
     {
-        var credentials = new ImmutableCredentials(accessKey, secretKey, sessionToken);
+        AWSCredentials credentials = sessionToken is null
+            ? new BasicAWSCredentials(accessKey, secretKey)
+            : new SessionAWSCredentials(accessKey, secretKey, sessionToken);
+        var provider = new IamAuthTokenProvider(cache.ToUpperInvariant(), user.ToUpperInvariant(), region, credentials, new SigningClock());
 
-        Assert.Equal(expected, SigV4Presigner.PresignConnect(cache, user, region, credentials, Now));
-    }
+        var auth = await provider.GetAuthAsync(TestContext.Current.CancellationToken);
 
-    [Fact]
-    public void HostIsLowercased()
-    {
-        var credentials = new ImmutableCredentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", null);
-
-        var token = SigV4Presigner.PresignConnect("My-Cache", "default.iam-user", "eu-west-1", credentials, Now);
-
-        Assert.EndsWith("547c1161244e4b15484a427773684cbda918d3f20975acd6d60f990330283356", token);
-        Assert.StartsWith("my-cache/?", token);
-    }
-
-    [Fact]
-    public void SigningDateAndTimeAreUtc()
-    {
-        var credentials = new ImmutableCredentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", null);
-
-        var token = SigV4Presigner.PresignConnect("my-cache", "default.iam-user", "eu-west-1", credentials, Now.ToOffset(TimeSpan.FromHours(-9)));
-
-        Assert.EndsWith("547c1161244e4b15484a427773684cbda918d3f20975acd6d60f990330283356", token);
+        Assert.Equal(user, auth.UserId);
+        Assert.StartsWith($"{cache}/?", auth.Token);
+        Assert.Equal(QueryParameters(expected), QueryParameters(auth.Token));
     }
 
     [Theory]
-    [InlineData("AZaz09-_.~", "AZaz09-_.~")]
-    [InlineData(" +/=&?%", "%20%2B%2F%3D%26%3F%25")]
-    [InlineData("\u00e9\u20ac", "%C3%A9%E2%82%AC")]
-    public void EncodeUsesTheSigV4UnreservedSet(string value, string expected) =>
-        Assert.Equal(expected, SigV4Presigner.Encode(value));
+    [InlineData("cache", "invalid.user", "UserId")]
+    [InlineData("invalid--cache", "user", "CacheName")]
+    public void TranslatesToolkitValidation(string cache, string user, string parameter)
+    {
+        var error = Assert.Throws<ElastiCacheIntegrationsConfigurationException>(
+            () => new IamAuthTokenProvider(cache, user, "us-east-1", new AnonymousAWSCredentials()));
+
+        Assert.Contains(parameter, error.Message);
+    }
+
+    private static string[] QueryParameters(string token) =>
+        token.Split('?', 2)[1].Split('&').Select(Uri.UnescapeDataString).Order(StringComparer.Ordinal).ToArray();
+
+    private sealed class SigningClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Now.ToOffset(TimeSpan.FromHours(-9));
+    }
 
     [Fact]
     public async Task CanceledCredentialWaitsShareOneUnfinishedSdkRead()
@@ -98,7 +81,7 @@ public class SigV4PresignerTests
         Assert.Equal(1, credentials.Reads);
         var next = provider.GetAuthAsync(token).AsTask();
         credentials.Complete();
-        Assert.StartsWith("cache/?Action=connect", (await next).Token);
+        Assert.Contains("Action=connect", QueryParameters((await next).Token));
     }
 
     [Fact]

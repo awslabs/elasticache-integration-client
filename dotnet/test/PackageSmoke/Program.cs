@@ -25,6 +25,24 @@ if (response.Item["pk"].S != "42")
     throw new InvalidOperationException("The packaged interceptor did not serve the SDK request.");
 }
 
+try
+{
+    await using var cache = await ElastiCacheIntegrationsCache.OpenAsync(
+        new ElastiCacheIntegrationsClientOptions
+        {
+            Endpoint = "localhost:6379",
+            CacheName = "smoke",
+            Region = "us-west-2",
+            UserId = "invalid.user",
+        },
+        new AnonymousAWSCredentials());
+    throw new InvalidOperationException("The packaged IAM toolkit accepted an invalid user ID.");
+}
+catch (ElastiCacheIntegrationsConfigurationException error) when (error.Message.Contains("UserId"))
+{
+    // Toolkit validation runs before opening a cache connection.
+}
+
 sealed class SmokeInterceptor : IElastiCacheIntegrationsRequestInterceptor
 {
     public ValueTask<HttpResponseMessage?> InterceptAsync(

@@ -1,0 +1,4 @@
+[submodule "dotnet/vendor/developer-toolkit-elasticache"]
+	path = dotnet/vendor/developer-toolkit-elasticache
+	url = https://github.com/aws/developer-toolkit-elasticache.git
+	branch = release-3

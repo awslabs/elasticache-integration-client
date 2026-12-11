@@ -36,7 +36,7 @@ An `AUTH_ERROR` reply causes immediate reconnect and allows the rejected request
 
 Open an `ElastiCacheIntegrationsCache` with `ElastiCacheIntegrationsClientOptions` and an AWS SDK `AWSCredentials` provider. Supply the cache endpoint (`host:port`), cache name, and AWS region. `UserId` defaults to `default.iam-user`. Use the same credential provider and region as the origin SDK client so cache traffic runs under the intended identity.
 
-The runtime verifies the cache certificate and host name over TLS. `CaCertificates` can supply custom trusted roots and `TlsServerName` can supply the verified host name. It signs a fresh IAM token for `HELLO 3 AUTH`, then sends the configured policy overrides with `aws.config`. An IAM rejection during startup raises `ElastiCacheIntegrationsAuthException`. Reauthentication signs a fresh token and sends `AUTH` on the open connection. `CurrentConfig` exposes the latest server config. The server's refresh interval controls when the runtime checks for new config.
+The runtime verifies the cache certificate and host name over TLS. `CaCertificates` can supply custom trusted roots and `TlsServerName` can supply the verified host name. The ElastiCache developer toolkit validates the cache name and user ID and normalizes them to lowercase. It signs a fresh IAM token for `HELLO 3 AUTH`, then sends the configured policy overrides with `aws.config`. An IAM rejection during startup raises `ElastiCacheIntegrationsAuthException`. Reauthentication signs a fresh token and sends `AUTH` on the open connection. `CurrentConfig` exposes the latest server config. The server's refresh interval controls when the runtime checks for new config.
 
 `SendAsync` accepts an `ElastiCacheIntegrationsRequest` containing the HTTP method, URL, headers, body, service and operation. The runtime drops origin signing headers and returns the HTTP status, headers and body from either an in-band reply or a deferred RESP3 reply. The caller owns routing decisions and can use the existing SDK interception seam to integrate its own policy.
 
@@ -60,9 +60,10 @@ Both `Dispose()` and `DisposeAsync()` close the connection immediately and fail 
 
 ## Validation
 
-Run from this directory.
+Run from this directory. The preview builds the ElastiCache developer toolkit from a pinned Git submodule and includes its assembly in the client package. Switch to a NuGet dependency when `AWS.DeveloperToolkit.ElastiCache` is published.
 
 ```sh
+git submodule update --init -- vendor/developer-toolkit-elasticache
 dotnet restore --locked-mode
 dotnet format --verify-no-changes --no-restore
 dotnet build -c Release -warnaserror --no-restore
