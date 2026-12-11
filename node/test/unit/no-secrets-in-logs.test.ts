@@ -16,12 +16,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
 
-import { install } from "../src/index.js";
-import type { ElastiCacheIntegrationsClientConfiguration } from "../src/index.js";
-import { MockCache, Reply } from "./mock-cache.js";
-import type { MockCacheOptions } from "./mock-cache.js";
+import { install } from "../../src/index.js";
+import type { ElastiCacheIntegrationsClientConfiguration } from "../../src/index.js";
+import { MockCache, Reply } from "../mock-cache.js";
+import type { MockCacheOptions } from "../mock-cache.js";
 
-const CA_CERTS = fileURLToPath(new URL("./fixtures/tls/localhost.crt", import.meta.url));
+const CA_CERTS = fileURLToPath(new URL("../fixtures/tls/localhost.crt", import.meta.url));
 
 const ACCESS_KEY = "AKIDLEAKCANARYACCESS";
 const SECRET_KEY = "LEAKCANARYSECRETKEY";

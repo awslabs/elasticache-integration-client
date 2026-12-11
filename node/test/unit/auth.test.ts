@@ -12,8 +12,8 @@ import {
   buildCacheAuthProvider,
   generateIamAuthToken,
   resolveAuthParams,
-} from "../src/auth.js";
-import { ElastiCacheIntegrationsConnector } from "../src/connection.js";
+} from "../../src/auth.js";
+import { ElastiCacheIntegrationsConnector } from "../../src/connection.js";
 
 const credentials = {
   accessKeyId: "AKIAIOSFODNN7EXAMPLE",

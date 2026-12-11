@@ -12,11 +12,11 @@ import {
   ElastiCacheIntegrationsConfigError,
   ElastiCacheIntegrationsError,
   version,
-} from "../src/index.js";
-import type { ElastiCacheIntegrationsClientConfiguration } from "../src/index.js";
+} from "../../src/index.js";
+import type { ElastiCacheIntegrationsClientConfiguration } from "../../src/index.js";
 
 const packageVersion = (
-  JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+  JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
     version: string;
   }
 ).version;
@@ -47,15 +47,15 @@ describe("ElastiCacheIntegrations package entry point", () => {
   });
 
   it("exports every error class from errors.ts", async () => {
-    const entry = await import("../src/index.js");
-    const errors = await import("../src/errors.js");
+    const entry = await import("../../src/index.js");
+    const errors = await import("../../src/errors.js");
     for (const name of Object.keys(errors)) {
       expect(entry).toHaveProperty(name, errors[name as keyof typeof errors]);
     }
   });
 
   it("does not export internal implementation APIs", async () => {
-    const entry = await import("../src/index.js");
+    const entry = await import("../../src/index.js");
     expect(Object.keys(entry).sort()).toEqual([
       "ElastiCacheIntegrationsAuthError",
       "ElastiCacheIntegrationsCacheUnavailable",

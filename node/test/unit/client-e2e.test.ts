@@ -10,14 +10,14 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/nested-clients/sts";
 import { HttpRequest } from "@smithy/core/protocols";
 import { createServer, type Server } from "node:http";
 
-import { install } from "../src/index.js";
+import { install } from "../../src/index.js";
 import {
   ElastiCacheIntegrationsConfigError,
   ElastiCacheIntegrationsConnectionLost,
-} from "../src/errors.js";
-import { MockCache, Reply } from "./mock-cache.js";
+} from "../../src/errors.js";
+import { MockCache, Reply } from "../mock-cache.js";
 
-const CA_CERTS = fileURLToPath(new URL("./fixtures/tls/localhost.crt", import.meta.url));
+const CA_CERTS = fileURLToPath(new URL("../fixtures/tls/localhost.crt", import.meta.url));
 
 const retryableResponse = Buffer.from(`<?xml version="1.0"?>
 <ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
