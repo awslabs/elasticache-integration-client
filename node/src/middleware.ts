@@ -273,8 +273,8 @@ function clearCachedHandlers(client: ElastiCacheIntegrationsCompatibleClient): v
  */
 const HANDLE = Symbol.for("aws-elasticache-integration-client.handle");
 
-/** Return the pending installation or handle already attached to `sdkClient`. */
-export function installedHandle(
+/** Return the reservation or installed handle attached to `sdkClient`. */
+export function clientInstallation(
   sdkClient: object,
 ): PendingInstallation | ElastiCacheIntegrationsHandle | undefined {
   return Reflect.get(sdkClient, HANDLE) as
@@ -288,7 +288,7 @@ export class PendingInstallation {
   onDestroy: (() => void) | undefined;
 
   constructor(private readonly sdkClient: ElastiCacheIntegrationsCompatibleClient) {
-    if (installedHandle(sdkClient)) {
+    if (clientInstallation(sdkClient)) {
       throw new ElastiCacheIntegrationsConfigError(
         "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
       );
@@ -298,9 +298,12 @@ export class PendingInstallation {
     Reflect.set(sdkClient, HANDLE, this);
   }
 
-  checkOpen(): void {
+  checkOpen(options?: ErrorOptions): void {
     if (this.destroyed) {
-      throw new ElastiCacheIntegrationsConnectionError("AWS SDK client destroyed during install()");
+      throw new ElastiCacheIntegrationsConnectionError(
+        "AWS SDK client destroyed during install()",
+        options,
+      );
     }
   }
 
@@ -311,7 +314,8 @@ export class PendingInstallation {
   }
 
   release(): void {
-    if (installedHandle(this.sdkClient) !== this) return;
+    this.onDestroy = undefined;
+    if (clientInstallation(this.sdkClient) !== this) return;
     this.sdkClient.destroy = this.sdkDestroy;
     Reflect.deleteProperty(this.sdkClient, HANDLE);
   }

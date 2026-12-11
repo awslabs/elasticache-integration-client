@@ -707,6 +707,41 @@ describe("install", () => {
     expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
   });
 
+  it.each(["resolve", "reject"])(
+    "stops startup when destroy runs while credentials are pending and they later %s",
+    async (outcome) => {
+      setup();
+      const failure = new Error("credential provider failed");
+      let finishCredentials!: () => void;
+      const clientCredentials = vi.fn(
+        () =>
+          new Promise<typeof credentials>((resolve, reject) => {
+            finishCredentials = () => {
+              if (outcome === "resolve") resolve(credentials);
+              else reject(failure);
+            };
+          }),
+      );
+      const sdkClient = new FakeClient({ clientCredentials });
+      const sdkDestroy = sdkClient.destroy;
+      const installing = install({ client: sdkClient, ...options });
+
+      await vi.waitFor(() => expect(clientCredentials).toHaveBeenCalledOnce());
+      sdkClient.destroy();
+      finishCredentials();
+
+      if (outcome === "reject") {
+        await expect(installing).rejects.toMatchObject({
+          cause: expect.objectContaining({ cause: failure }),
+        });
+      }
+      await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(sdkClient.destroy).toBe(sdkDestroy);
+      expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["auth", "open", "install"])(
     "keeps the supplied client open when %s bring-up fails",
     async (failure) => {

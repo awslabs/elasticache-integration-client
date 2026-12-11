@@ -186,6 +186,53 @@ def test_client_can_be_installed_again_after_close(monkeypatch):
     _call(sdk_client)  # must not raise
 
 
+def test_close_captured_during_install_closes_the_attached_handle(monkeypatch):
+    _patch_common(monkeypatch)
+    sdk_client = _sdk_client()
+    sdk_close = sdk_client.close
+    session = MagicMock()
+    captured_close = None
+
+    def build_session(*args, **kwargs):
+        nonlocal captured_close
+        captured_close = sdk_client.close
+        return session
+
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
+    _call(sdk_client)
+
+    assert captured_close is not None and captured_close is not sdk_client.close
+    captured_close()
+    session.close.assert_called_once()
+    sdk_close.assert_called_once()
+    sdk_client.meta.events.unregister.assert_called_once()
+    assert sdk_client.close is sdk_close
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_client_preserves_the_startup_error_when_closed(monkeypatch, error_type):
+    _, auth_provider = _patch_common(monkeypatch)
+    sdk_client = _sdk_client()
+    error = error_type("interrupted startup")
+
+    def build_session(*args, **kwargs):
+        sdk_client.close()
+        raise error
+
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
+    expected = (
+        ElastiCacheIntegrationsConnectionError if isinstance(error, Exception) else error_type
+    )
+    with pytest.raises(expected) as caught:
+        _call(sdk_client)
+
+    if isinstance(error, Exception):
+        assert caught.value.__cause__ is error
+    else:
+        assert caught.value is error
+    auth_provider.close.assert_called_once()
+
+
 def test_client_closes_the_session_when_installing_the_hook_fails(monkeypatch):
     """A session owns a connection and background threads; a failed install must not leak them."""
     _, auth_provider = _patch_common(monkeypatch)

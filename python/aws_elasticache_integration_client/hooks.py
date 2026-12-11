@@ -160,7 +160,7 @@ class PendingInstallation:
 
     def __init__(self, sdk_client: BaseClient) -> None:
         self._sdk_client = sdk_client
-        self._closed = False
+        self._shutdown_error: ElastiCacheIntegrationsConnectionError | None = None
         self._handle: ElastiCacheIntegrationsHandle | None = None
         with _INSTALL_LOCK:
             if getattr(sdk_client, _HANDLE_ATTRIBUTE, None) is not None:
@@ -172,13 +172,14 @@ class PendingInstallation:
             sdk_client.close = self._close
             setattr(sdk_client, _HANDLE_ATTRIBUTE, self)
 
-    def check_open(self) -> None:
+    def check_open(self, cause: Exception | None = None) -> None:
         with _INSTALL_LOCK:
-            self._check_open()
+            self._check_open(cause)
 
-    def _check_open(self) -> None:
-        if self._closed:
-            raise ElastiCacheIntegrationsConnectionError("boto3 client closed during install()")
+    def _check_open(self, cause: Exception | None = None) -> None:
+        error = self._shutdown_error
+        if error is not None and error is not cause:
+            raise error from cause
 
     def attach(self, session: ElastiCacheIntegrationsSession) -> None:
         with _INSTALL_LOCK:
@@ -189,7 +190,7 @@ class PendingInstallation:
 
     def release(self) -> None:
         with _INSTALL_LOCK:
-            if not self._closed:
+            if self._shutdown_error is None:
                 self._release()
 
     def _release(self) -> None:
@@ -201,9 +202,11 @@ class PendingInstallation:
         with _INSTALL_LOCK:
             handle = self._handle
             if handle is None:
-                if self._closed:
+                if self._shutdown_error is not None:
                     return
-                self._closed = True
+                self._shutdown_error = ElastiCacheIntegrationsConnectionError(
+                    "boto3 client closed during install()"
+                )
         # A caller can fetch the pending close method just before the handoff.
         if handle is not None:
             handle._close()

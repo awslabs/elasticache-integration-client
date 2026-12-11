@@ -240,10 +240,9 @@ def install(
             close_callback=auth_provider.close,
         )
         pending.attach(session)
-    except BaseException:
-        # Bring-up failed (auth, the config handshake, or wiring). Close what we created — a
-        # session owns a connection and background threads — and re-raise the original error.
-        # The client is the application's: it stays open, and stays usable without the cache.
+    except BaseException as error:
+        # Close the cache connection and background work after a bring-up failure.
+        # The application owns the SDK client and controls when it closes.
         if session:
             try:
                 session.close()
@@ -254,7 +253,8 @@ def install(
                 auth_provider.close()
             except Exception:
                 pass
-        pending.check_open()
+        if isinstance(error, Exception):
+            pending.check_open(error)
         raise
     finally:
         pending.release()

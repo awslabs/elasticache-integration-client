@@ -29,6 +29,8 @@ transport; ``test_close_lifecycle`` covers teardown explicitly.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
 from unittest import mock
 
 import boto3
@@ -36,6 +38,8 @@ import pytest
 from botocore.hooks import first_non_none_response
 
 import aws_elasticache_integration_client
+from aws_elasticache_integration_client import ElastiCacheIntegrationsClientConfiguration
+from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConnectionError
 from tests.mock import MockCache
 
 ITEM = {"id": {"S": "42"}, "name": {"S": "widget"}}
@@ -131,3 +135,41 @@ def test_close_lifecycle(cache, session):
     assert len(cache.requests) == requests_before  # nothing new reached the cache
 
     ddb.close()  # idempotent: second close is pure boto3, must not raise
+
+
+def test_close_during_hanging_handshake(session):
+    cache = MockCache(tls=True, failure="hang", failure_command="hello")
+    ddb = session.client("dynamodb")
+    sdk_close = ddb.close
+    cache.start()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            installing = executor.submit(
+                aws_elasticache_integration_client.install,
+                client=ddb,
+                endpoint=cache.endpoint,
+                cache_name="test-cache",
+                ca_certs=cache.cert_path,
+                client_configuration=ElastiCacheIntegrationsClientConfiguration(
+                    connection_timeout=7_000
+                ),
+            )
+            deadline = monotonic() + 6
+            while "hello" not in cache.cache_command_log and monotonic() < deadline:
+                sleep(0.01)
+            assert cache.cache_command_log == ["hello"]
+
+            ddb.close()
+            with pytest.raises(
+                ElastiCacheIntegrationsConnectionError, match="closed during install"
+            ):
+                installing.result(timeout=10)
+
+        assert ddb.close == sdk_close
+        request = mock.Mock(method="POST", url="https://x/", headers={}, body=b"{}")
+        responses = ddb.meta.events.emit("before-send.dynamodb.GetItem", request=request)
+        assert first_non_none_response(responses) is None
+        assert cache.cache_command_log == ["hello"]
+    finally:
+        ddb.close()
+        cache.stop()

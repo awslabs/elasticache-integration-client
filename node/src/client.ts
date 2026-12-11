@@ -314,24 +314,18 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
     authProvider.close();
     throw error;
   }
-  const destroySession = () => {
-    pending.onDestroy = undefined;
-    session.destroy();
-  };
-  pending.onDestroy = destroySession;
+  pending.onDestroy = () => session.destroy();
   try {
     await session.open();
     pending.prepareToAttach();
     new ElastiCacheIntegrationsHandle(sdkClient, session, service);
   } catch (error) {
     try {
-      pending.onDestroy?.();
+      session.destroy();
     } catch {
       // Preserve the initialization error.
     }
     throw error;
-  } finally {
-    pending.onDestroy = undefined;
   }
 }
 
@@ -433,7 +427,6 @@ export async function install<TClient extends InstallableClient>(
     } catch (error) {
       regionError = error;
     }
-    pending.checkOpen();
     if (!region) {
       throw new ElastiCacheIntegrationsConfigError(
         "The AWS SDK client has no region, so the cache's IAM token cannot be signed. " +
@@ -441,6 +434,7 @@ export async function install<TClient extends InstallableClient>(
         regionError === undefined ? undefined : { cause: regionError },
       );
     }
+    pending.checkOpen();
     // Resolve once now, so a client with no usable credentials fails here, as it does in Python.
     // The IAM toolkit would retry the failure past the connection timeout and hide the SDK's error.
     // A client with no credential provider fails the same way, with the TypeError as the cause.
@@ -483,7 +477,7 @@ export async function install<TClient extends InstallableClient>(
       pending,
     );
   } catch (error) {
-    pending.checkOpen();
+    pending.checkOpen({ cause: error });
     throw error;
   } finally {
     pending.release();

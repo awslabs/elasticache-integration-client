@@ -358,10 +358,11 @@ describe("public DynamoDB client", () => {
         status: "rejected",
         reason: expect.any(ElastiCacheIntegrationsConfigError),
       });
+      expect(onceCache.cacheCommandLog).toEqual(["hello", "aws.config"]);
       const install2 = install(installOptions);
       await expect(install2).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
       await expect(install2).rejects.toThrow("already has ElastiCache Integrations installed");
-      // The refused install opened no second connection.
+      // The later refused install also opened no connection.
       expect(onceCache.cacheCommandLog).toEqual(["hello", "aws.config"]);
 
       await expect(getItem()).resolves.toMatchObject({ Item: { id: { S: "value" } } });
