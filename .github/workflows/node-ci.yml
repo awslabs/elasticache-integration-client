@@ -36,11 +36,12 @@ jobs:
       - run: npm run format:check
       - run: npm run lint
       - run: npm run typecheck
-      # The alignment tests run in alignment-ci.yml.
+      # The alignment tests run in alignment-ci.yml, and the live tests in live-ci.yml.
       - run: >-
           npm test --
-          --exclude test/protocol-vectors.test.ts
-          --exclude test/sdk-request-cases.test.ts
+          --exclude test/unit/protocol-vectors.test.ts
+          --exclude test/unit/sdk-request-cases.test.ts
+          --exclude 'test/integ/**'
           --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       - name: Upload test results
         if: always()

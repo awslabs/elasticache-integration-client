@@ -6,8 +6,8 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { decodeResp, RespError } from "../src/resp.js";
-import { MockCache } from "./mock-cache.js";
+import { decodeResp, RespError } from "../../src/resp.js";
+import { MockCache } from "../mock-cache.js";
 
 describe("MockCache contract", () => {
   it("config with no args replies null", () => {

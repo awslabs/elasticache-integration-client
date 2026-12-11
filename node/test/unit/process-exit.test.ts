@@ -9,11 +9,11 @@ import { promisify } from "node:util";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { MockCache, Reply } from "./mock-cache.js";
+import { MockCache, Reply } from "../mock-cache.js";
 
 const run = promisify(execFile);
-const packageDir = fileURLToPath(new URL("../", import.meta.url));
-const caCerts = fileURLToPath(new URL("./fixtures/tls/localhost.crt", import.meta.url));
+const packageDir = fileURLToPath(new URL("../../", import.meta.url));
+const caCerts = fileURLToPath(new URL("../fixtures/tls/localhost.crt", import.meta.url));
 let buildDir: string | undefined;
 
 beforeAll(async () => {

@@ -3,9 +3,9 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { ElastiCacheIntegrationsConfigUnevaluable } from "../src/errors.js";
-import { ElastiCacheIntegrationsRequest, RequestMetadata } from "../src/models.js";
-import { PredicateEvaluator } from "../src/predicates.js";
+import { ElastiCacheIntegrationsConfigUnevaluable } from "../../src/errors.js";
+import { ElastiCacheIntegrationsRequest, RequestMetadata } from "../../src/models.js";
+import { PredicateEvaluator } from "../../src/predicates.js";
 
 const allOperations = [
   "GetItem",

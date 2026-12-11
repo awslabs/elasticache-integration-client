@@ -1,11 +1,13 @@
 name: Live CI
 
-# Runs the tests marked `live` against a live ElastiCache Serverless cache and DynamoDB table, on
+# Runs each client's live tests against a live ElastiCache Serverless cache and DynamoDB table, on
 # a self-hosted runner in the cache's VPC.
 #
 # Pushes to main and release branches and manual runs use the AWS_ACTIONS environment. Pull
-# requests use the AWS_ACTIONS_PR environment, which needs a maintainer's approval. Pull requests
-# from forks skip the job. The workflow is not a required check.
+# requests use the AWS_ACTIONS_PR environment, which needs a maintainer's approval. A pull request
+# runs the jobs for the clients whose directory it changes, or every job when it changes this
+# workflow. Pull requests from forks run none. Pushes and manual runs run every job. The workflow
+# is not a required check.
 #
 # Pull requests trigger `pull_request_target`, so the workflow file always comes from main and a
 # pull request cannot change which runner, environment or fork check its job gets. The runner's
@@ -19,12 +21,14 @@ on:
   push:
     branches: [main, "release-*"]
     paths:
+      - node/**
       - python/**
       - .github/workflows/live-ci.yml
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
+      - node/**
       - python/**
       - .github/workflows/live-ci.yml
   workflow_dispatch:
@@ -42,12 +46,52 @@ env:
   PY_COLORS: "1"
 
 jobs:
+  # Decide which clients to test. A pull request tests the clients whose directory it changes, and
+  # every client when it changes this workflow. A pull request from a fork tests none, because it
+  # gets no OIDC token. Pushes and manual runs test every client. The job reads the changed files from the API and does not check out the pull
+  # request.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      node: ${{ steps.filter.outputs.node }}
+    steps:
+      - name: Detect changed clients
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          clients="python node"
+          if [ "$EVENT_NAME" != "pull_request_target" ]; then
+            for client in $clients; do echo "$client=true" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            for client in $clients; do echo "$client=false" >> "$GITHUB_OUTPUT"; done
+            exit 0
+          fi
+
+          changed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename')
+          echo "$changed"
+          for client in $clients; do
+            if grep -Eq "^($client/|\.github/workflows/live-ci\.yml$)" <<< "$changed"; then
+              echo "$client=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$client=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
   python:
     name: python
-    # Skips pull requests from forks, which get no OIDC token.
-    if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
     environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
@@ -97,4 +141,58 @@ jobs:
         with:
           name: test-results-live-python
           path: python/test-results-live.xml
+          retention-days: 7
+
+  node:
+    name: node
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
+    runs-on: [self-hosted, linux, eic-live]
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: node
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
+      ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
+      ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # `pull_request_target` checks out main by default. Test the approved pull request commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.LIVE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci
+
+      # `test:live` makes a missing variable fail the run instead of skipping the tests.
+      - name: Run live tests
+        run: >-
+          npm run test:live --
+          --reporter=default --reporter=junit --outputFile.junit=test-results-live.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-live-node
+          path: node/test-results-live.xml
           retention-days: 7

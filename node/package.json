@@ -42,6 +42,7 @@
     "typecheck": "tsc -p tsconfig.esm.json --noEmit && tsc -p tsconfig.cjs.json --noEmit",
     "test:version-stamp": "node --test scripts/set-package-version.test.mjs",
     "test": "npm run test:version-stamp && vitest run --coverage",
+    "test:live": "vitest run --config vitest.live.config.ts",
     "pack:smoke": "npm run build && node scripts/package-smoke.mjs",
     "example:local-e2e": "npm run build && node examples/local-e2e.mjs",
     "verify": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run pack:smoke"

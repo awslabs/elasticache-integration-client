@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildCacheAuthProvider } from "../src/auth.js";
+import { buildCacheAuthProvider } from "../../src/auth.js";
 
 const credentials = {
   accessKeyId: "AKIAIOSFODNN7EXAMPLE",

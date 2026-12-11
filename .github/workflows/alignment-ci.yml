@@ -98,7 +98,7 @@ jobs:
           cache-dependency-path: node/package-lock.json
       - run: npm ci
       - name: Run alignment tests
-        run: npx vitest run test/protocol-vectors.test.ts test/sdk-request-cases.test.ts
+        run: npx vitest run test/unit/protocol-vectors.test.ts test/unit/sdk-request-cases.test.ts
 
   dotnet:
     if: inputs.dotnet

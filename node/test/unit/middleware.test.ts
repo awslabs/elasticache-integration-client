@@ -19,12 +19,12 @@ import {
   ElastiCacheIntegrationsRejectedError,
   ElastiCacheIntegrationsRequestNotSent,
   ElastiCacheIntegrationsTimeoutError,
-} from "../src/errors.js";
+} from "../../src/errors.js";
 import {
   ElastiCacheIntegrationsRequest,
   ElastiCacheIntegrationsResponse,
   RequestMetadata,
-} from "../src/models.js";
+} from "../../src/models.js";
 import {
   awsToCacheRequest,
   installCacheMiddleware,
@@ -33,9 +33,9 @@ import {
   cacheToHttpResponse,
   cacheMiddleware as routeMiddleware,
   cacheRequestHandler,
-} from "../src/middleware.js";
-import { ElastiCacheIntegrationsSession } from "../src/session.js";
-import type { ElastiCacheIntegrationsConnector } from "../src/connection.js";
+} from "../../src/middleware.js";
+import { ElastiCacheIntegrationsSession } from "../../src/session.js";
+import type { ElastiCacheIntegrationsConnector } from "../../src/connection.js";
 
 const request = (body?: unknown) =>
   new HttpRequest({
@@ -391,7 +391,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
   it("is visible to a second copy of the package loaded in the same process", async () => {
     // An app that both imports and requires the package loads the ESM and CJS builds side by side.
     vi.resetModules();
-    const otherCopy = await import("../src/middleware.js");
+    const otherCopy = await import("../../src/middleware.js");
     expect(otherCopy.installedHandle).not.toBe(installedHandle);
     const sdkClient = {
       middlewareStack: constructStack<object, object>(),

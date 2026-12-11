@@ -10,7 +10,8 @@
 ## Layout
 
 - `src/`: production TypeScript modules.
-- `test/`: Vitest tests organized by production concern.
+- `test/unit/`: hermetic Vitest tests organized by production concern.
+- `test/integ/`: live tests that need a real cache. See Validation.
 - `test/mock-cache.ts`: reusable local plaintext/TLS ElastiCacheIntegrations mock.
 - `scripts/`: build, cleanup, release version
   stamping, and package smoke-test tooling.
@@ -23,10 +24,14 @@
 - Use `npm ci` for a clean, CI-like install. Use `npm install` only when
   intentionally changing dependencies.
 - Run focused tests first when appropriate:
-  `npx vitest run test/<file>.test.ts`.
+  `npx vitest run test/unit/<file>.test.ts`.
 - Run static checks with:
   `npm run format:check && npm run lint && npm run typecheck`.
 - Run the complete local gate with `npm run verify`.
+- `npm run test:live` runs the live tests in `test/integ/`. It needs a real
+  ElastiCache cache, a DynamoDB table, and AWS credentials. `npm test` skips
+  them without `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME`. Do not
+  run `npm run test:live` unless you have a cache.
 - Run `npm run pack:smoke` for changes to package metadata, exports, builds, or
   published contents.
 - Prefer targeted formatting such as `npx prettier --write <paths>` over the
@@ -36,8 +41,9 @@
 
 CI runs formatting, linting, typechecking,
 `npm test`, and package smoke checks as separate steps. CI leaves out the two
-alignment test files, which run in `alignment-ci.yml`. `npm run verify` runs
-the same checks plus the alignment tests.
+alignment test files, which run in `alignment-ci.yml`, and `test/integ/`, which
+runs in `live-ci.yml`. `npm run verify` runs the same checks plus the alignment
+tests. It skips `test/integ/` unless the cache variables are set.
 
 ## Repository contracts
 
@@ -173,7 +179,7 @@ Normal AWS SDK retry and deserialization behavior remains in scope.
 - TLS and certificate verification are enabled by default. `verify: false`
   (TLS without certificate verification) is for local or test endpoints only.
   Tests that send traffic through `install()` use the TLS mock cache with the
-  localhost fixture as `caCerts`; `test/client.test.ts` tests `install()` with
+  localhost fixture as `caCerts`; `test/unit/client.test.ts` tests `install()` with
   mocked connection and session modules. Plaintext (`tls: false`) is reachable
   only by constructing the connector directly in tests.
 - Never log or commit AWS credentials, IAM tokens, authorization headers, or
