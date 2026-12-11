@@ -12,8 +12,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Marks a class of live tests. {@code ./gradlew liveTest} runs the tests tagged {@code live}, and
- * {@link LiveExtension} supplies the {@code DynamoDbClient} with ElastiCache Integrations installed
- * and the {@link LiveItems} of each test.
+ * {@link LiveExtension} supplies the {@code DynamoDbClient} or {@code DynamoDbAsyncClient} with
+ * ElastiCache Integrations installed and the {@link LiveItems} of each test.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
