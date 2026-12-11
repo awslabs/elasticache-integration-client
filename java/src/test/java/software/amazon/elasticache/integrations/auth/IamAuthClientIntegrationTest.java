@@ -280,12 +280,15 @@ class IamAuthClientIntegrationTest {
                 .clientConfiguration(
                         ElastiCacheIntegrationsClientConfiguration.builder()
                                 .connectionTimeoutMs(10_000)
+                                // These tests count sign-ins on one connection.
+                                .connectionPoolSize(1)
                                 .build());
     }
 
     private static ElastiCacheIntegrationsClientConfiguration fastRefresh() {
         return ElastiCacheIntegrationsClientConfiguration.builder()
                 .iamTokenRefreshDelaySeconds(FAST_REFRESH_SECONDS)
+                .connectionPoolSize(1)
                 .build();
     }
 

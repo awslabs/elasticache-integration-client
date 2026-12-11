@@ -35,7 +35,7 @@ final class ElastiCacheIntegrationsAsyncInterceptor implements ExecutionIntercep
     private final ElastiCacheIntegrationsAsyncHttpClient httpClient;
 
     ElastiCacheIntegrationsAsyncInterceptor(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             SdkAsyncHttpClient originClient,
             boolean ownsOriginClient,
             Executor executor,
@@ -47,7 +47,7 @@ final class ElastiCacheIntegrationsAsyncInterceptor implements ExecutionIntercep
         this.requestContext = new ElastiCacheIntegrationsRequestContext();
         this.httpClient =
                 new ElastiCacheIntegrationsAsyncHttpClient(
-                        session,
+                        pool,
                         requestContext,
                         originClient,
                         ownsOriginClient,

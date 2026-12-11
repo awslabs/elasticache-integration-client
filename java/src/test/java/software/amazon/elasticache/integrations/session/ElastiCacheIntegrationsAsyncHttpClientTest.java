@@ -17,7 +17,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -183,6 +186,38 @@ class ElastiCacheIntegrationsAsyncHttpClientTest {
         client.execute(executeRequest()).get(2, TimeUnit.SECONDS);
 
         assertEquals(1, origin.executeCount.get());
+        client.close();
+    }
+
+    @Test
+    void connectionThatDropsWhileQueuedIsSkippedForAHealthyOne() throws Exception {
+        // The request waits in the executor queue. If its connection drops meanwhile, it goes to
+        // another healthy connection instead of waiting for the dropped one to reconnect.
+        RecordingOrigin origin = new RecordingOrigin();
+        SwitchableSession first = new SwitchableSession();
+        SwitchableSession second = new SwitchableSession();
+        List<Runnable> queued = new ArrayList<>();
+        ElastiCacheIntegrationsAsyncHttpClient client =
+                new ElastiCacheIntegrationsAsyncHttpClient(
+                        new ElastiCacheIntegrationsSessionPool(Arrays.asList(first, second)),
+                        preparedContext(),
+                        origin,
+                        false,
+                        queued::add,
+                        null,
+                        1024,
+                        1,
+                        false,
+                        null);
+
+        CompletableFuture<Void> result = client.execute(executeRequest());
+        first.healthy = false;
+        queued.forEach(Runnable::run);
+        result.get(2, TimeUnit.SECONDS);
+
+        assertEquals(0, first.requestCount.get());
+        assertEquals(1, second.requestCount.get());
+        assertEquals(0, origin.executeCount.get());
         client.close();
     }
 
@@ -662,7 +697,15 @@ class ElastiCacheIntegrationsAsyncHttpClientTest {
             ElastiCacheIntegrationsSession session, SdkAsyncHttpClient origin, AsyncRequestBody body) {
         ElastiCacheIntegrationsAsyncInterceptor interceptor =
                 new ElastiCacheIntegrationsAsyncInterceptor(
-                        session, origin, false, Runnable::run, null, 1024, 1, false, null);
+                        ElastiCacheIntegrationsSessionPool.of(session),
+                        origin,
+                        false,
+                        Runnable::run,
+                        null,
+                        1024,
+                        1,
+                        false,
+                        null);
         SdkHttpFullRequest httpRequest =
                 SdkHttpFullRequest.builder()
                         .method(SdkHttpMethod.POST)
@@ -854,6 +897,24 @@ class ElastiCacheIntegrationsAsyncHttpClientTest {
     private static final class ImmediateSession extends OpenSession {
         private ImmediateSession() {
             super();
+        }
+    }
+
+    private static final class SwitchableSession extends OpenSession {
+        private volatile boolean healthy = true;
+        private final AtomicInteger requestCount = new AtomicInteger();
+
+        @Override
+        boolean isConnectionHealthy() {
+            return healthy;
+        }
+
+        @Override
+        ElastiCacheIntegrationsResponse request(
+                ElastiCacheIntegrationsRequest request,
+                ElastiCacheIntegrationsRequestCancellation cancellation) {
+            requestCount.incrementAndGet();
+            return new ElastiCacheIntegrationsResponse(200, Collections.emptyMap(), new byte[0]);
         }
     }
 

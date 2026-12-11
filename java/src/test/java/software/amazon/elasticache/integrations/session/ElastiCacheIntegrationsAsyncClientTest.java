@@ -702,6 +702,9 @@ class ElastiCacheIntegrationsAsyncClientTest {
                 .clientConfiguration(
                         ElastiCacheIntegrationsClientConfiguration.builder()
                                 .connectionTimeoutMs(10_000)
+                                // One connection: these tests count connections, and MockTlsServer
+                                // sends pushes on the newest one.
+                                .connectionPoolSize(1)
                                 .build())
                 .asyncHandleObserver(handle::set);
     }

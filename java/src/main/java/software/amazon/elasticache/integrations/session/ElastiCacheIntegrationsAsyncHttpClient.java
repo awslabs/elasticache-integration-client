@@ -36,7 +36,7 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
 
     private static final String CLIENT_NAME = "java-cache";
 
-    private final ElastiCacheIntegrationsSession session;
+    private final ElastiCacheIntegrationsSessionPool pool;
     private final ElastiCacheIntegrationsRequestContext requestContext;
     private final SdkAsyncHttpClient originClient;
     private final boolean ownsOriginClient;
@@ -76,7 +76,7 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
             int maxBufferedRequestBytes,
             int maxConcurrentBodyCollectors) {
         this(
-                session,
+                ElastiCacheIntegrationsSessionPool.of(session),
                 requestContext,
                 originClient,
                 ownsOriginClient,
@@ -89,11 +89,11 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
     }
 
     /**
-     * Create a transport that also owns the session and token manager behind it. {@link #close()}
-     * closes the session, then the token manager, then the origin transport and executor if owned.
+     * Create a transport that also owns the sessions and token manager behind it. {@link #close()}
+     * closes the sessions, then the token manager, then the origin transport and executor if owned.
      */
     ElastiCacheIntegrationsAsyncHttpClient(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             ElastiCacheIntegrationsRequestContext requestContext,
             SdkAsyncHttpClient originClient,
             boolean ownsOriginClient,
@@ -105,7 +105,7 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
             ManagedIamAuthProvider ownedAuthProvider) {
         this.ownsSession = ownsSession;
         this.ownedAuthProvider = ownedAuthProvider;
-        this.session = session;
+        this.pool = pool;
         this.requestContext = requestContext;
         this.originClient = originClient;
         this.ownsOriginClient = ownsOriginClient;
@@ -139,6 +139,10 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
         private final ElastiCacheIntegrationsRequestCancellation cancellation =
                 new ElastiCacheIntegrationsRequestCancellation();
         private final AtomicReference<CompletableFuture<?>> active = new AtomicReference<>();
+        // Picked on the worker right before sending, so a connection that drops while the request
+        // waits for its body or the executor is not used. The fallback and retry checks then look
+        // at the connection that was used. Completion of the Cache future publishes it to them.
+        private ElastiCacheIntegrationsSession session;
 
         private RequestExecution(
                 AsyncExecuteRequest request, ElastiCacheIntegrationsRequest capturedRequest) {
@@ -166,9 +170,9 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
                 return result;
             }
             if (!bodyCollectorPermits.tryAcquire()) {
-                // Collector saturation is local backpressure, so pass through while the session
+                // Collector saturation is local backpressure, so pass through while the pool
                 // remains usable instead of applying the outage fallback policy.
-                if (session.isOpen()) {
+                if (pool.isOpen()) {
                     fallbackToOrigin(request);
                 } else {
                     fail(
@@ -223,10 +227,14 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
                 // ElastiCacheIntegrationsSession is blocking, so keep it off the SDK event-loop thread.
                 cacheFuture =
                         CompletableFuture.supplyAsync(
-                                () -> session.request(cacheRequest, cancellation), executor);
+                                () -> {
+                                    session = pool.next();
+                                    return session.request(cacheRequest, cancellation);
+                                },
+                                executor);
             } catch (RejectedExecutionException capacityFailure) {
                 // Executor saturation means Cache cannot accept this attempt.
-                if (session.isOpen()) {
+                if (pool.isOpen()) {
                     fallbackToOrigin(copyWithBody(request, body));
                 } else {
                     fail(
@@ -343,7 +351,7 @@ final class ElastiCacheIntegrationsAsyncHttpClient implements SdkAsyncHttpClient
         requestContext.clear();
         try {
             if (ownsSession) {
-                session.close();
+                pool.close();
             }
         } finally {
             try {
