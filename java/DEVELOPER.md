@@ -13,8 +13,14 @@ Two further suites run in CI and can be reproduced locally:
 
 - The AWS SDK compatibility matrix, which builds and tests against a range of SDK versions down to the supported floor. Select one with `-PawsSdkVersion=<version>` and `-PawsSdkRuntimeVersion=<version>`.
 - The cross-client alignment tests, which run the fixtures in `shared/` that every client must agree on. Run them with `-PtestIncludeTags=alignment`.
+- The live tests in `src/liveTest/java/software/amazon/elasticache/integrations/integ/`, which run against a real ElastiCache Serverless cache and DynamoDB table. They need AWS credentials and the `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` variables from `.env.example`, and they read `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION` when set. `ELASTICACHE_CA_CERT` does not apply, because Java uses the JVM trust store. `LiveClients` installs the client once per run with `install` as `cached` and once with `installAsync` as `cachedAsync`. `AsyncLiveTest` covers `cachedAsync` with a cache hit, concurrent reads, a write and an origin error, and the other scenarios run on `cached` only. Each gets an origin HTTP client that fails any GetItem, Query, Scan or BatchGetItem that goes to DynamoDB directly instead of through the cache, and `deleteFromOrigin` waits until DynamoDB stops returning the item, so a later read of it is a cache hit. `./gradlew liveTest` runs them on JDK 21 and fails when a required variable is missing. `./gradlew test` and `./gradlew build` do not run them, and `./gradlew build` compiles them. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the client CI workflow never sees them.
 
-## Live DynamoDB E2E example
+## Live DynamoDB example
+
+`examples/.../LocalE2e.java` and `LocalE2eAsync.java` show the client serving a DynamoDB read from a
+live cache. Each writes one item, reads it through the cache, deletes it from DynamoDB, and reads it
+again from the cache. The full set of live scenarios is in the live tests. Run them with
+`./gradlew liveTest`.
 
 Copy the repository-root [`.env.example`](../.env.example) to `.env` and fill it in,
 then run from `java/`:
@@ -25,17 +31,12 @@ then run from `java/`:
 ```
 
 `runLocalE2eExample` uses `DynamoDbClient` and `runLocalE2eAsyncExample` uses
-`DynamoDbAsyncClient`. Both load the repository-root `.env` and run their
-scenarios against the cache. The examples run on JDK 21 because
-they route `ELASTICACHE_CACHE_HOST` to `ELASTICACHE_TUNNEL_HOST` with the JDK 18+
-resolver SPI (`TunnelResolverProvider`); the client itself still targets
-Java 8.
-Each run uses a freshly generated item ID so the first ElastiCache Integrations read is a cache
-miss; set `ELASTICACHE_ITEM_ID` only to pin one ID. Supported overrides include
-`ELASTICACHE_CACHE_HOST`, `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_NAME`,
-`ELASTICACHE_TUNNEL_HOST`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_REQUEST_TIMEOUT_SECONDS`,
-`AWS_REGION` (default `us-east-1`), `ELASTICACHE_TABLE_NAME`, and
-`ELASTICACHE_CONCURRENCY`.
+`DynamoDbAsyncClient`. Both load the repository-root `.env`. They need
+`ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME`, and read `ELASTICACHE_CACHE_PORT`,
+`ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION`
+(default `us-east-1`) when set. The examples run on JDK 21 because they route
+`ELASTICACHE_CACHE_HOST` to `ELASTICACHE_TUNNEL_HOST` with the JDK 18+ resolver SPI
+(`TunnelResolverProvider`). The live tests reuse that class. The client itself still targets Java 8.
 
 ## Releasing
 

@@ -21,6 +21,7 @@ on:
   push:
     branches: [main, "release-*"]
     paths:
+      - java/**
       - node/**
       - python/**
       - .github/workflows/live-ci.yml
@@ -28,6 +29,7 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
+      - java/**
       - node/**
       - python/**
       - .github/workflows/live-ci.yml
@@ -59,6 +61,7 @@ jobs:
     outputs:
       python: ${{ steps.filter.outputs.python }}
       node: ${{ steps.filter.outputs.node }}
+      java: ${{ steps.filter.outputs.java }}
     steps:
       - name: Detect changed clients
         id: filter
@@ -68,7 +71,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          clients="python node"
+          clients="python node java"
           if [ "$EVENT_NAME" != "pull_request_target" ]; then
             for client in $clients; do echo "$client=true" >> "$GITHUB_OUTPUT"; done
             exit 0
@@ -195,4 +198,54 @@ jobs:
         with:
           name: test-results-live-node
           path: node/test-results-live.xml
+          retention-days: 7
+
+  java:
+    name: java
+    needs: changes
+    if: needs.changes.outputs.java == 'true'
+    runs-on: [self-hosted, linux, eic-live]
+    timeout-minutes: 30
+    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: java
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
+      ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
+      ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # `pull_request_target` checks out main by default. Test the approved pull request commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.LIVE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 21
+          distribution: temurin
+
+      # `liveTest` makes a missing variable fail the run instead of skipping the tests.
+      - name: Run live tests
+        run: ./gradlew liveTest
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-live-java
+          path: java/build/test-results/liveTest/*.xml
           retention-days: 7
