@@ -123,89 +123,84 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     internal async Task<ElastiCacheIntegrationsResponse?> TrySendAsync(
         ElastiCacheIntegrationsRequest request, Func<ResolvedConfig, bool> shouldSend, CancellationToken cancellationToken)
     {
-        RespEncoder.PreparedCommand? prepared = null;
-        while (true)
+        cancellationToken.ThrowIfCancellationRequested();
+        var (connection, reconnect, stop) = ConnectionSnapshot();
+        // The disconnected connector retains the last confirmed policy until replaced.
+        var config = connection.Config!;
+        if (!shouldSend(config))
+        {
+            return null;
+        }
+
+        var prepared = ElastiCacheIntegrationsProtocol.PrepareRequest(request);
+        if (reconnect is not null)
+        {
+            try
+            {
+                connection = await WaitForReconnectAsync(connection, reconnect, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ElastiCacheIntegrationsCacheUnavailableException) when (IsOriginFallbackAllowed(connection.ClosedAt))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return null;
+            }
+        }
+
+        var startedAt = Stopwatch.GetTimestamp();
+        var admitted = await WaitForAdmissionAsync(connection, cancellationToken, stop).ConfigureAwait(false);
+        try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (connection, reconnect, stop) = ConnectionSnapshot();
-            // The disconnected connector retains the last confirmed policy until replaced.
-            var config = connection.Config!;
-            if (!shouldSend(config))
+            stop.ThrowIfCancellationRequested();
+            if (!connection.IsOpen)
+            {
+                throw new ElastiCacheIntegrationsConnectionLostException("The cache connection closed while waiting for capacity.");
+            }
+
+            var selectedConfig = connection.Config!;
+            if (selectedConfig != config && !shouldSend(selectedConfig))
             {
                 return null;
             }
 
-            prepared ??= ElastiCacheIntegrationsProtocol.PrepareRequest(request);
-            if (reconnect is not null)
+            if (!admitted)
             {
-                try
+                if (_options.Reconnect.FallbackDurationSeconds == 0)
                 {
-                    connection = await WaitForReconnectAsync(connection, reconnect, cancellationToken).ConfigureAwait(false);
+                    throw new ElastiCacheIntegrationsCacheUnavailableException("The cache connection had no free capacity in time.");
                 }
-                catch (ElastiCacheIntegrationsCacheUnavailableException) when (IsOriginFallbackAllowed(connection.ClosedAt))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    return null;
-                }
+
+                return null;
             }
 
-            var startedAt = Stopwatch.GetTimestamp();
-            var admitted = await WaitForAdmissionAsync(connection, cancellationToken, stop).ConfigureAwait(false);
-            try
+            return await connection.RequestAsync(prepared, cancellationToken, startedAt).ConfigureAwait(false);
+        }
+        catch (ElastiCacheIntegrationsRejectedException error) when (error.Code == ServerErrors.AuthError)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsOriginFallbackAllowed(connection.ClosedAt))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                stop.ThrowIfCancellationRequested();
-                if (!connection.IsOpen)
-                {
-                    // Nothing has been sent. Use the current connection or join its outage wait.
-                    continue;
-                }
-
-                var selectedConfig = connection.Config!;
-                if (selectedConfig != config && !shouldSend(selectedConfig))
-                {
-                    return null;
-                }
-
-                if (!admitted)
-                {
-                    if (_options.Reconnect.FallbackDurationSeconds == 0)
-                    {
-                        throw new ElastiCacheIntegrationsCacheUnavailableException("The cache connection had no free capacity in time.");
-                    }
-
-                    return null;
-                }
-
-                return await connection.RequestAsync(prepared, cancellationToken, startedAt).ConfigureAwait(false);
+                return null;
             }
-            catch (ElastiCacheIntegrationsRejectedException error) when (error.Code == ServerErrors.AuthError)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (IsOriginFallbackAllowed(connection.ClosedAt))
-                {
-                    return null;
-                }
 
-                throw new ElastiCacheIntegrationsCacheUnavailableException("The cache rejected the request's authentication.", error);
-            }
-            catch (ElastiCacheIntegrationsRequestNotSentException error) when (_options.Reconnect.FallbackDurationSeconds == 0)
+            throw new ElastiCacheIntegrationsCacheUnavailableException("The cache rejected the request's authentication.", error);
+        }
+        catch (ElastiCacheIntegrationsRequestNotSentException error) when (_options.Reconnect.FallbackDurationSeconds == 0)
+        {
+            throw new ElastiCacheIntegrationsCacheUnavailableException("The cache connection had no free capacity in time.", error);
+        }
+        catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested &&
+            IsRetryableRequestFailure(error, connection.IsOpen))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The SDK owns retries after a transport failure.
+            throw new HttpRequestException(error.Message, error);
+        }
+        finally
+        {
+            if (admitted)
             {
-                throw new ElastiCacheIntegrationsCacheUnavailableException("The cache connection had no free capacity in time.", error);
-            }
-            catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested &&
-                IsRetryableRequestFailure(error, connection.IsOpen))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                // The SDK owns retries for requests that may have reached the cache.
-                throw new HttpRequestException(error.Message, error);
-            }
-            finally
-            {
-                if (admitted)
-                {
-                    _admission.Release();
-                }
+                _admission.Release();
             }
         }
     }
@@ -223,7 +218,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stop, connection.ClosingToken);
         try
         {
-            return await _admission.WaitAsync(timeout - Math.Max(1, timeout / 4), wait.Token).ConfigureAwait(false);
+            return await _admission.WaitAsync(timeout - (int)Math.Ceiling(timeout / 4.0), wait.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!connection.IsOpen && !cancellationToken.IsCancellationRequested && !stop.IsCancellationRequested)
         {

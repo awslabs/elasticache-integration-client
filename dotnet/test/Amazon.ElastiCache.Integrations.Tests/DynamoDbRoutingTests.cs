@@ -437,10 +437,8 @@ public sealed class DynamoDbRoutingTests
         await server.WaitForCloseAsync();
     }
 
-    [Theory(Timeout = 15000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task QueuedWriteWaitsForRecoveryAndUsesTheNewPolicy(bool allowWrite)
+    [Fact(Timeout = 15000)]
+    public async Task QueuedWriteFailsWithConnectionLossBeforeReconnect()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
@@ -457,22 +455,10 @@ public sealed class DynamoDbRoutingTests
         var failure = await Assert.ThrowsAsync<HttpRequestException>(() => inFlight);
         Assert.IsType<ElastiCacheIntegrationsConnectionLostException>(failure.InnerException);
 
-        await ReadConfigRequestAsync(server);
-        var recoveredConfig = allowWrite ? AllowAll : """{"refresh_interval":60,"predicates":[{"expr":"operation == 'GetItem'"}]}""";
-        await server.SendAsync(MockCache.Bulk(recoveredConfig));
-        if (allowWrite)
-        {
-            Assert.Equal("service=dynamodb&op=PutItem", (await server.ReadCommandAsync())[5]);
-            await server.SendAsync(MockCache.Served("{}"));
-        }
-
-        Assert.Equal(HttpStatusCode.OK, (await waiting).HttpStatusCode);
-        Assert.Equal(allowWrite ? 0 : 1, origin.Calls);
-        if (!allowWrite)
-        {
-            Assert.Equal("DynamoDB_20120810.PutItem", origin.Target);
-            Assert.True(origin.Signed);
-        }
+        // Keep reconnect blocked so the queued request must fail on its original attempt.
+        var queuedFailure = await Assert.ThrowsAsync<HttpRequestException>(() => waiting);
+        Assert.IsType<ElastiCacheIntegrationsConnectionLostException>(queuedFailure.InnerException);
+        Assert.Equal(0, origin.Calls);
     }
 
     [Theory(Timeout = 15000)]

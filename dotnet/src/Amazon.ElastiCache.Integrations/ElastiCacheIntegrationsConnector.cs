@@ -207,7 +207,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         RespEncoder.WriteCommand(frame, "HELLO", "3", "AUTH", userId, token);
 
     /// <summary>Sends <c>aws.request</c> and returns its final reply: served, or rejected by the cache.</summary>
-    /// <exception cref="ElastiCacheIntegrationsRequestNotSentException">Too many requests in flight; nothing was sent.</exception>
+    /// <exception cref="ElastiCacheIntegrationsRequestNotSentException">The request had insufficient capacity or reply time before sending.</exception>
     /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died before the reply.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">The reply has the wrong shape; the connection stays up.</exception>
@@ -220,9 +220,9 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         if (startedAt is { } start)
         {
             var remaining = timeout - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            if (remaining <= 0)
+            if (remaining <= timeout / 4.0)
             {
-                throw new ElastiCacheIntegrationsTimeoutException($"request timed out after {timeout}ms");
+                throw new ElastiCacheIntegrationsRequestNotSentException($"request timed out waiting for connection capacity after {timeout}ms");
             }
 
             timeout = (int)Math.Ceiling(remaining);

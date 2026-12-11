@@ -259,8 +259,11 @@ public class CacheRuntimeTests
         await server.WaitForCloseAsync();
     }
 
-    [Fact(Timeout = 15000)]
-    public async Task AnExpiredRequestBudgetDoesNotSendAFrame()
+    [Theory(Timeout = 15000)]
+    [InlineData(750)]
+    [InlineData(999)]
+    [InlineData(2000)]
+    public async Task InsufficientReplyBudgetDoesNotSendAFrame(int elapsedMs)
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         using var root = TestCertificate.Create();
@@ -272,8 +275,8 @@ public class CacheRuntimeTests
         await using var connection = await startup;
 
         var request = ElastiCacheIntegrationsProtocol.PrepareRequest(Request);
-        var startedAt = Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency;
-        await Assert.ThrowsAsync<ElastiCacheIntegrationsTimeoutException>(
+        var startedAt = Stopwatch.GetTimestamp() - (long)Math.Ceiling(elapsedMs * (Stopwatch.Frequency / 1000.0));
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(
             () => connection.RequestAsync(request, cancellationToken, startedAt));
 
         var refresh = connection.RefreshConfigAsync(cancellationToken);
