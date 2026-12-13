@@ -75,12 +75,14 @@ def parse_endpoint(endpoint: str) -> tuple[str, int]:
     Lives in the session layer (not the transport) so the transport carries no parsing logic.
     Uses ``rpartition(":")`` so IPv6/host forms with colons keep the final ``:port``.
     """
-    if endpoint is None or endpoint == "":
+    if endpoint is None:
         raise ElastiCacheIntegrationsConfigError("endpoint is required")
     if not isinstance(endpoint, str):
         raise ElastiCacheIntegrationsConfigError(
             f"endpoint must be a string, got {type(endpoint).__name__}"
         )
+    if endpoint == "":
+        raise ElastiCacheIntegrationsConfigError("endpoint is required")
     if ":" not in endpoint:
         raise ElastiCacheIntegrationsConfigError(
             f"Invalid endpoint '{endpoint}': expected host:port"

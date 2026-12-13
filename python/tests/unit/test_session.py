@@ -877,11 +877,27 @@ def test_parse_endpoint_invalid(bad):
         parse_endpoint(bad)
 
 
+class _RaisingEq:
+    """A non-string whose comparison with a string raises."""
+
+    def __eq__(self, other):
+        raise RuntimeError("compared")
+
+    __hash__ = object.__hash__
+
+
 def test_parse_endpoint_not_a_string():
     with pytest.raises(
         ElastiCacheIntegrationsConfigError, match="^endpoint must be a string, got int$"
     ):
         parse_endpoint(6379)
+
+
+def test_parse_endpoint_rejects_a_non_string_without_comparing_it():
+    with pytest.raises(
+        ElastiCacheIntegrationsConfigError, match="^endpoint must be a string, got _RaisingEq$"
+    ):
+        parse_endpoint(_RaisingEq())
 
 
 @pytest.mark.parametrize("missing", [None, ""])

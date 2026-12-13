@@ -82,12 +82,14 @@ def build_cache_auth_provider(
     cache is authenticated as the same principal and rotation is preserved: the toolkit
     re-reads them for every token it signs.
     """
-    if cache_name is None or cache_name == "":
+    if cache_name is None:
         raise ElastiCacheIntegrationsConfigError("cache_name is required for IAM authentication.")
     if not isinstance(cache_name, str):
         raise ElastiCacheIntegrationsConfigError(
             f"cache_name must be a string, got {type(cache_name).__name__}"
         )
+    if cache_name == "":
+        raise ElastiCacheIntegrationsConfigError("cache_name is required for IAM authentication.")
     kwargs = {
         "serverless_cache_name": cache_name,
         "user_id": user_id or DEFAULT_USER_ID,

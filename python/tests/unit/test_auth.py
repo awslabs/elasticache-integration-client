@@ -73,6 +73,15 @@ class TestManagedIamAuthTokenProvider:
             provider()
 
 
+class _RaisingEq:
+    """A non-string whose comparison with a string raises."""
+
+    def __eq__(self, other):
+        raise RuntimeError("compared")
+
+    __hash__ = object.__hash__
+
+
 class TestBuildCacheAuthProvider:
     @patch("aws_elasticache_integration_client.auth.ElastiCacheIAMAuthTokenManager")
     def test_passes_configuration_to_toolkit_manager(self, manager_class):
@@ -117,7 +126,7 @@ class TestBuildCacheAuthProvider:
                 cache_name=cache_name, region="us-east-1", credentials=fake_credentials()
             )
 
-    @pytest.mark.parametrize("cache_name", [123, ["my-cache"]])
+    @pytest.mark.parametrize("cache_name", [123, ["my-cache"], _RaisingEq()])
     def test_non_string_cache_name_raises_config_error(self, cache_name):
         with pytest.raises(ElastiCacheIntegrationsConfigError, match="cache_name must be a string"):
             build_cache_auth_provider(
