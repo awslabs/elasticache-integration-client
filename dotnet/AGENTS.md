@@ -3,13 +3,13 @@
 ## Scope
 
 - This directory contains the C# ElastiCache Integrations library, targeting `net8.0` and AWS SDK for .NET v4.
-- The SDK integration ends at the raw HTTP interception seam. The standalone cache runtime owns configuration, protocol, TLS, IAM authentication and the connection lifecycle. Routing policy belongs outside the runtime.
+- The DynamoDB adapter applies routing policy at the raw HTTP interception seam. The standalone cache runtime owns configuration, protocol, TLS, IAM authentication and the connection lifecycle.
 
 ## Layout
 
 - `Amazon.ElastiCache.Integrations.sln` contains the library and test projects.
 - `src/Amazon.ElastiCache.Integrations/` contains the SDK integration and cache runtime.
-- `test/Amazon.ElastiCache.Integrations.Tests/` contains hermetic SDK and cache tests. The `Category=alignment` tests read the shared protocol vectors.
+- `test/Amazon.ElastiCache.Integrations.Tests/` contains hermetic SDK and cache tests. The `Category=alignment` tests read the shared protocol and SDK request fixtures.
 
 ## Validation
 

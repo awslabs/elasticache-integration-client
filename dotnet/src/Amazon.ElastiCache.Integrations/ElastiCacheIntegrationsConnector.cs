@@ -21,16 +21,19 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ElastiCacheIntegrationsClientOptions _options;
     private readonly IamAuthTokenProvider _auth;
+    private readonly Action<ResolvedConfig>? _validateConfig;
     private ResolvedConfig? _config;
     private Task _readLoop = Task.CompletedTask;
     private const string ClosedReason = "The connection was closed.";
 
     private long _closedAt;
 
-    private ElastiCacheIntegrationsConnector(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth)
+    private ElastiCacheIntegrationsConnector(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
+        Action<ResolvedConfig>? validateConfig)
     {
         _stream = stream;
         _auth = auth;
+        _validateConfig = validateConfig;
         _options = options;
         _reader = new ReplyReader(stream, options.MaxResponseSize);
         // Config refresh and reauthentication each need a slot even when application admission is full.
@@ -44,6 +47,8 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
 
     /// <summary>Completes once the connection dies or is closed.</summary>
     public Task Closed => _closed.Task;
+
+    internal CancellationToken ClosingToken => _shutdown.Token;
 
     /// <summary>The config from bring-up, or from the last refresh that changed it.</summary>
     public ResolvedConfig? Config => Volatile.Read(ref _config);
@@ -62,10 +67,11 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         ElastiCacheIntegrationsClientOptions options,
         IamAuthTokenProvider auth,
         ReadOnlyMemory<byte> overridesJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<ResolvedConfig>? validateConfig = null)
     {
         var stream = await Transport.ConnectAsync(options, cancellationToken).ConfigureAwait(false);
-        var connection = new ElastiCacheIntegrationsConnector(stream, options, auth);
+        var connection = new ElastiCacheIntegrationsConnector(stream, options, auth, validateConfig);
         connection.Start();
         try
         {
@@ -75,7 +81,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
             var reply = await connection.ExecuteAsync(ElastiCacheIntegrationsProtocol.ConfigCommand, frame.WrittenMemory, false, Timeout.Infinite, cancellationToken).ConfigureAwait(false);
             try
             {
-                connection._config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: false);
+                connection.InstallConfig(ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: false)!);
             }
             catch (ElastiCacheIntegrationsRejectedException e)
             {
@@ -95,6 +101,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
             await connection._readLoop.ConfigureAwait(false);
             if (e is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsOverridesRejectedException
                 or ElastiCacheIntegrationsConnectionException or ElastiCacheIntegrationsAuthException
+                or ElastiCacheIntegrationsConfigUnevaluableException
                 || (e is OperationCanceledException && cancellationToken.IsCancellationRequested))
             {
                 throw;
@@ -155,8 +162,14 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         var config = ElastiCacheIntegrationsProtocol.ParseConfigReply(reply, noArgumentForm: true);
         if (config is not null)
         {
-            Volatile.Write(ref _config, config);
+            InstallConfig(config);
         }
+    }
+
+    private void InstallConfig(ResolvedConfig config)
+    {
+        _validateConfig?.Invoke(config);
+        Volatile.Write(ref _config, config);
     }
 
     private async Task HelloAsync(CancellationToken cancellationToken)
@@ -194,16 +207,29 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         RespEncoder.WriteCommand(frame, "HELLO", "3", "AUTH", userId, token);
 
     /// <summary>Sends <c>aws.request</c> and returns its final reply: served, or rejected by the cache.</summary>
-    /// <exception cref="ElastiCacheIntegrationsRequestNotSentException">Too many requests in flight; nothing was sent.</exception>
+    /// <exception cref="ElastiCacheIntegrationsRequestNotSentException">The request had insufficient capacity or reply time before sending.</exception>
     /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died before the reply.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">The reply has the wrong shape; the connection stays up.</exception>
-    public async Task<ElastiCacheIntegrationsResponse> RequestAsync(ElastiCacheIntegrationsRequest request, CancellationToken cancellationToken)
+    public async Task<ElastiCacheIntegrationsResponse> RequestAsync(RespEncoder.PreparedCommand request, CancellationToken cancellationToken, long? startedAt = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var frame = new ArrayBufferWriter<byte>();
-        ElastiCacheIntegrationsProtocol.WriteRequest(frame, request);
+        request.WriteTo(frame);
+        var timeout = _options.CacheRequestTimeoutMs;
+        if (startedAt is { } start)
+        {
+            var remaining = timeout - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (remaining <= timeout / 4.0)
+            {
+                throw new ElastiCacheIntegrationsRequestNotSentException($"request timed out waiting for connection capacity after {timeout}ms");
+            }
+
+            timeout = (int)Math.Ceiling(remaining);
+        }
+
         var value = await ExecuteAsync(
-            ElastiCacheIntegrationsProtocol.RequestCommand, frame.WrittenMemory, true, _options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false);
+            ElastiCacheIntegrationsProtocol.RequestCommand, frame.WrittenMemory, true, timeout, cancellationToken).ConfigureAwait(false);
 
         if (value is RespError { Code: ServerErrors.AuthError })
         {

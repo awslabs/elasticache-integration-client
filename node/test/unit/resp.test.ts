@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   ElastiCacheIntegrationsError,
   ElastiCacheIntegrationsProtocolError,
-} from "../src/errors.js";
+} from "../../src/errors.js";
 import {
   decodeResp,
   encodeResp,
@@ -15,7 +15,7 @@ import {
   RespError,
   RespPush,
   type RespValue,
-} from "../src/resp.js";
+} from "../../src/resp.js";
 
 const CRLF = "\r\n";
 
@@ -111,6 +111,13 @@ describe("RESP codec", () => {
     ]);
   });
 
+  it.each([">0", ">-1", ">-2"])("decodes an empty push (%s)", (header) => {
+    const push = `${header}${CRLF}`;
+    const frame = Buffer.from(`${push}+OK${CRLF}`);
+
+    expect(decodeResp(frame)).toStrictEqual([new RespPush([]), push.length]);
+  });
+
   it("decodes a aws.response push with a decimal request id", () => {
     const frame = Buffer.from(
       `>3${CRLF}$12${CRLF}aws.response${CRLF}:42${CRLF}*1${CRLF}:200${CRLF}`,
@@ -183,7 +190,6 @@ describe("RESP codec", () => {
   it.each([
     Buffer.from(`$5${CRLF}helloXX`), // body is followed by a non-CRLF terminator
     Buffer.from(`$-2${CRLF}`), // only -1 is a valid null bulk length
-    Buffer.from(`*-2${CRLF}`), // only -1 is a valid null array length
     Buffer.from(`%-1${CRLF}`), // RESP3 has no null map
   ])("malformed framing raises ElastiCacheIntegrationsProtocolError: %j", (malformed) => {
     expect(() => decodeResp(malformed)).toThrow(ElastiCacheIntegrationsProtocolError);

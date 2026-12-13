@@ -37,13 +37,17 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(!_accepting, this);
-            if (config.HttpClientFactory is not null)
-            {
-                throw new ElastiCacheIntegrationsConfigurationException(
-                    "The AWS SDK client configuration already has an HttpClientFactory; the integration cannot replace it.");
-            }
-
+            EnsureFactoryAvailable(config);
             config.HttpClientFactory = new ElastiCacheIntegrationsHttpClientFactory(this, _originHandler);
+        }
+    }
+
+    internal static void EnsureFactoryAvailable(ClientConfig config)
+    {
+        if (config.HttpClientFactory is not null)
+        {
+            throw new ElastiCacheIntegrationsConfigurationException(
+                "The AWS SDK client configuration already has an HttpClientFactory; the integration cannot replace it.");
         }
     }
 

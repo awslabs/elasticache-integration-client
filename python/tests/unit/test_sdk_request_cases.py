@@ -21,7 +21,7 @@ from tests.mock import MockCache
 pytestmark = pytest.mark.alignment
 
 CASES = json.loads(
-    (Path(__file__).parents[2] / "shared" / "sdk-request-cases.json").read_text(encoding="utf-8")
+    (Path(__file__).parents[3] / "shared" / "sdk-request-cases.json").read_text(encoding="utf-8")
 )
 
 # Header names botocore sends or omits compared with expected.headers. botocore adds host only on

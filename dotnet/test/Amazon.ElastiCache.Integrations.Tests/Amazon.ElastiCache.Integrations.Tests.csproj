@@ -32,6 +32,7 @@
 
   <ItemGroup>
     <None Include="../../../shared/protocol-vectors.json" Link="shared/protocol-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../shared/sdk-request-cases.json" Link="shared/sdk-request-cases.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

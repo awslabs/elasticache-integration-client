@@ -18,4 +18,12 @@ internal sealed class CacheEventSource : EventSource
         Message = "Config refresh failed: the cache rejected the overrides (CONFIG_INVALID). " +
             "Keeping the last good config until the staleness window drops the connection")]
     public void ConfigRefreshRejected() => WriteEvent(1);
+
+    [Event(2, Level = EventLevel.Error,
+        Message = "Config refresh rejected: the cache policy contains an unevaluable predicate. Keeping the last good config until it becomes stale.")]
+    public void RefreshConfigUnevaluable() => WriteEvent(2);
+
+    [Event(3, Level = EventLevel.Error,
+        Message = "Reconnect rejected: the cache policy contains an unevaluable predicate. The client will continue to retry the connection.")]
+    public void ReconnectConfigUnevaluable() => WriteEvent(3);
 }

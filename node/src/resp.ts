@@ -177,21 +177,16 @@ function decodeNull(_data: Buffer, header: Buffer, afterHeader: number): [RespVa
   return [null, afterHeader];
 }
 
-/** Decode a `*` array, or `null` for the `*-1` null array. */
+/** Decode a `*` array. Count -1 yields null, and zero or counts below -1 yield an empty array. */
 function decodeArray(
   data: Buffer,
   header: Buffer,
   afterHeader: number,
   depth: number,
-): [RespValue, number] {
+): [RespValue[] | null, number] {
   const count = parseLength(header, "array length");
   if (count === -1) {
     return [null, afterHeader];
-  }
-  if (count < -1) {
-    throw new ElastiCacheIntegrationsProtocolError(
-      `Malformed RESP array length: ${header.toString()}`,
-    );
   }
 
   const items: RespValue[] = [];
@@ -205,7 +200,7 @@ function decodeArray(
   return [items, position];
 }
 
-/** Decode a `>` push. Pushes cannot be null; their frame type remains observable to the reader. */
+/** Decode a `>` push. Zero and negative counts yield an empty push. */
 function decodePush(
   data: Buffer,
   header: Buffer,
@@ -213,12 +208,7 @@ function decodePush(
   depth: number,
 ): [RespValue, number] {
   const [items, position] = decodeArray(data, header, afterHeader, depth);
-  if (!Array.isArray(items)) {
-    throw new ElastiCacheIntegrationsProtocolError(
-      `Malformed RESP push length: ${header.toString()}`,
-    );
-  }
-  return [new RespPush(items), position];
+  return [new RespPush(items ?? []), position];
 }
 
 /** Decode a `%` map. Keys and values may each be any RESP value. */

@@ -71,6 +71,21 @@ public class RequestProtocolTests
         Assert.Equal(0, writer.WrittenCount);
     }
 
+    [Fact]
+    public void AppliesTheSizeLimitToTheWholeUtf8FrameBeforeWriting()
+    {
+        var request = Request(new() { ["x"] = "é" }, """{"artist":"音楽"}""");
+        var frameBytes = Encoding.UTF8.GetByteCount(Frame(request));
+        var writer = new ArrayBufferWriter<byte>();
+
+        Assert.Throws<ElastiCacheIntegrationsRequestNotSentException>(
+            () => ElastiCacheIntegrationsProtocol.WriteRequest(writer, request, frameBytes - 1));
+        Assert.Equal(0, writer.WrittenCount);
+
+        ElastiCacheIntegrationsProtocol.WriteRequest(writer, request, frameBytes);
+        Assert.Equal(frameBytes, writer.WrittenCount);
+    }
+
     [Theory]
     [InlineData("x", "a\nb")]
     [InlineData("x", "a\rb")]

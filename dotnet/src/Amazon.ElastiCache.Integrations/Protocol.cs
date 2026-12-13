@@ -50,6 +50,7 @@ internal static class ElastiCacheIntegrationsProtocol
     public const string ConfigCommand = "aws.config";
     public const string RequestCommand = "aws.request";
     public const string ResponsePushKind = "aws.response";
+    public const int MaxRequestFrameBytes = 16 * 1024 * 1024;
 
     /// <summary>The default <c>version</c> sent in the overrides.</summary>
     public const string ConfigVersion = "1.0";
@@ -206,13 +207,19 @@ internal static class ElastiCacheIntegrationsProtocol
 
     /// <summary>Writes <c>aws.request method url headers body metadata</c>; nothing is written on failure.</summary>
     /// <exception cref="ArgumentException">Text that is not valid UTF-16.</exception>
-    public static void WriteRequest(IBufferWriter<byte> writer, ElastiCacheIntegrationsRequest request)
+    public static void WriteRequest(IBufferWriter<byte> writer, ElastiCacheIntegrationsRequest request, int? maxFrameBytes = null) =>
+        RespEncoder.WriteCommand(writer, RequestArguments(request), maxFrameBytes);
+
+    internal static RespEncoder.PreparedCommand PrepareRequest(ElastiCacheIntegrationsRequest request) =>
+        new(RequestArguments(request), MaxRequestFrameBytes);
+
+    private static RespArg[] RequestArguments(ElastiCacheIntegrationsRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        RespEncoder.WriteCommand(
-            writer,
-            [RequestCommand, request.Method, request.Url, NormalizeHeaders(request.Headers), request.Body, FormatMetadata(request.Metadata)]);
+        return [RequestCommand, request.Method, request.Url, NormalizeHeaders(request.Headers), request.Body, FormatMetadata(request.Metadata)];
     }
+
+    internal static bool IsExcludedHeader(string normalizedName) => ExcludedHeaders.Contains(normalizedName);
 
     /// <summary>
     /// Lowercased, trimmed <c>name:value</c> lines without the volatile and auth headers,
@@ -224,7 +231,7 @@ internal static class ElastiCacheIntegrationsProtocol
         foreach (var (name, value) in headers)
         {
             var normalized = name.Trim().ToLowerInvariant();
-            if (ExcludedHeaders.Contains(normalized))
+            if (IsExcludedHeader(normalized))
             {
                 continue;
             }

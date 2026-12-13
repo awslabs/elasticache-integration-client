@@ -15,17 +15,23 @@
 - `python/`: Python/boto3 ElastiCache Integrations client.
 - `dotnet/`: C#/AWS SDK for .NET v4 ElastiCache Integrations client (preview).
 - `shared/`: language-neutral client test fixtures. `protocol-vectors.json` and
-  `sdk-request-cases.json` run in the Node.js, Java, and Python test suites and
-  are not packaged. .NET runs `protocol-vectors.json`. Its coverage of
-  `sdk-request-cases.json` is deferred until the SDK request adapter is
-  implemented. A change to the wire format or to how an SDK adapter builds a
-  request updates the fixtures in the same change. The
-  tests that run them are tagged `alignment` (a pytest marker, a JUnit tag, and
-  the two Vitest files). Pull request CI runs them in
+  `sdk-request-cases.json` run in the Node.js, Java, Python, and .NET test suites
+  and are not packaged. A change to the wire format or to how an SDK adapter
+  builds a request updates the fixtures in the same change. The tests that run
+  them are tagged `alignment` (a pytest marker, a JUnit tag, an xUnit trait,
+  and the two Vitest files). Pull request CI runs them in
   `.github/workflows/alignment-ci.yml` and excludes them from the client CI
   workflows. The release workflows still run them before publishing.
 - `README.md`: repository-wide overview and client scope.
-- `.github/workflows/`: CI contracts for each client.
+- `.github/workflows/`: CI contracts for each client. `live-ci.yml` runs the
+  tests tagged `live` against a real cache and DynamoDB table on a self-hosted
+  runner. It runs on pushes to `main` and `release-*` and on demand. On a pull
+  request from a branch in this repository it waits until a maintainer approves
+  the `AWS_ACTIONS_PR` environment. Pull requests from forks skip it. Pull
+  requests trigger `pull_request_target`, so the workflow file comes from `main`
+  and a change to it takes effect only after it merges. The runner's pre-job
+  hook fails every job except `live-ci.yml` on `main` or `release-*`. The `ci`
+  aggregate does not need it. Python and Node have live tests.
 
 ## Source of truth
 

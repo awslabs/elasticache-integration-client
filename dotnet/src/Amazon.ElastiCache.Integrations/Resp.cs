@@ -138,7 +138,7 @@ internal static class RespEncoder
     /// Every argument is checked before the first byte is written, so a bad one leaves the writer untouched.
     /// </summary>
     /// <exception cref="ArgumentException">No arguments, or text that is not valid UTF-16 (<see cref="EncoderFallbackException"/>).</exception>
-    public static void WriteCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args)
+    public static void WriteCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args, int? maxFrameBytes = null)
     {
         ArgumentNullException.ThrowIfNull(writer);
         if (args.IsEmpty)
@@ -147,20 +147,67 @@ internal static class RespEncoder
         }
 
         var counts = args.Length <= 16 ? stackalloc int[args.Length] : new int[args.Length];
-        long size = MaxHeaderLength;
-        for (var i = 0; i < args.Length; i++)
-        {
-            counts[i] = args[i].ByteCount;
-            size += MaxHeaderLength + (long)counts[i] + 2;
-        }
+        var frameBytes = MeasureCommand(args, counts, maxFrameBytes);
+        WriteMeasuredCommand(writer, args, counts, frameBytes);
+    }
 
-        // One buffer for the whole frame, instead of growing it while writing a large body.
-        _ = writer.GetSpan((int)Math.Min(size, Array.MaxLength));
+    private static void WriteMeasuredCommand(IBufferWriter<byte> writer, ReadOnlySpan<RespArg> args, ReadOnlySpan<int> counts, long frameBytes)
+    {
+
+        // Reserve room for the frame and the scratch space WriteHeader asks for.
+        _ = writer.GetSpan((int)Math.Min(frameBytes + MaxHeaderLength, Array.MaxLength));
         WriteHeader(writer, (byte)'*', args.Length);
         for (var i = 0; i < args.Length; i++)
         {
             args[i].WriteBulk(writer, counts[i]);
         }
+    }
+
+    private static long MeasureCommand(ReadOnlySpan<RespArg> args, Span<int> counts, int? maxFrameBytes)
+    {
+        long frameBytes = 3 + DigitCount(args.Length);
+        for (var i = 0; i < args.Length; i++)
+        {
+            counts[i] = args[i].ByteCount;
+            frameBytes += 5 + DigitCount(counts[i]) + (long)counts[i];
+        }
+
+        if (maxFrameBytes is { } limit && frameBytes > limit)
+        {
+            throw new ElastiCacheIntegrationsRequestNotSentException($"The request exceeds the {limit}-byte cache frame limit.");
+        }
+
+        return frameBytes;
+    }
+
+    // Keep the arguments and their measured sizes while waiting for reconnect or capacity.
+    // Allocate the output buffer only when the connector is ready to send.
+    internal sealed class PreparedCommand
+    {
+        private readonly RespArg[] _args;
+        private readonly int[] _counts;
+        private readonly long _frameBytes;
+
+        public PreparedCommand(RespArg[] args, int maxFrameBytes)
+        {
+            _args = args;
+            _counts = new int[args.Length];
+            _frameBytes = MeasureCommand(args, _counts, maxFrameBytes);
+        }
+
+        public void WriteTo(IBufferWriter<byte> writer) => WriteMeasuredCommand(writer, _args, _counts, _frameBytes);
+    }
+
+    private static int DigitCount(int value)
+    {
+        var digits = 1;
+        while (value >= 10)
+        {
+            value /= 10;
+            digits++;
+        }
+
+        return digits;
     }
 
     internal static void WriteHeader(IBufferWriter<byte> writer, byte prefix, long length)
@@ -251,7 +298,7 @@ internal static class RespDecoder
             case (byte)'$':
                 return TryReadBlob(ref reader, ParseLong(line, "length"), out value);
             case (byte)'%':
-                return TryReadMap(ref reader, depth, ParseCount(line, 2), out value);
+                return TryReadMap(ref reader, depth, ValidateCount(ParseLong(line, "length"), 2), out value);
             default:
                 return TryReadAggregate(ref reader, prefix, depth, line, out value);
         }
@@ -292,13 +339,16 @@ internal static class RespDecoder
         ref SequenceReader<byte> reader, byte prefix, int depth, ReadOnlySpan<byte> line, [NotNullWhen(true)] out RespValue? value)
     {
         value = null;
-        if (line.SequenceEqual("-1"u8))
+        bool isPush = prefix == '>';
+        var length = ParseLong(line, "length");
+        if (!isPush && length == -1)
         {
-            value = prefix == '*' ? RespNull.Instance : new RespPush([]);
+            value = RespNull.Instance;
             return true;
         }
 
-        var count = ParseCount(line, 1);
+        // Zero and negative counts yield empty aggregates after the null array case.
+        var count = ValidateCount(Math.Max(0, length), 1);
         var items = new List<RespValue>(Math.Min(count, 1024));
         for (var i = 0; i < count; i++)
         {
@@ -310,7 +360,7 @@ internal static class RespDecoder
             items.Add(item);
         }
 
-        value = prefix == '*' ? new RespArray(items) : new RespPush(items);
+        value = isPush ? new RespPush(items) : new RespArray(items);
         return true;
     }
 
@@ -338,13 +388,10 @@ internal static class RespDecoder
         return space < 0 ? new RespError(text, string.Empty) : new RespError(text[..space], text[(space + 1)..]);
     }
 
-    private static int ParseCount(ReadOnlySpan<byte> line, int itemsPerEntry)
-    {
-        var count = ParseLong(line, "length");
-        return count >= 0 && count <= Array.MaxLength / itemsPerEntry
+    private static int ValidateCount(long count, int itemsPerEntry) =>
+        count >= 0 && count <= Array.MaxLength / itemsPerEntry
             ? (int)count
             : throw Corrupt($"Malformed RESP length {count}");
-    }
 
     private static long ParseLong(ReadOnlySpan<byte> line, string what) =>
         Utf8Parser.TryParse(line, out long n, out var consumed) && consumed == line.Length

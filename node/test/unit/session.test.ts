@@ -16,19 +16,19 @@ import {
   ElastiCacheIntegrationsError,
   ElastiCacheIntegrationsRequestNotSent,
   ElastiCacheIntegrationsTimeoutError,
-} from "../src/errors.js";
-import { ElastiCacheIntegrationsConnector } from "../src/connection.js";
+} from "../../src/errors.js";
+import { ElastiCacheIntegrationsConnector } from "../../src/connection.js";
 import {
   ElastiCacheIntegrationsRequest,
   ElastiCacheIntegrationsResponse,
   RequestMetadata,
   ResolvedConfig,
-} from "../src/models.js";
-import { PROTOCOL_VERSION } from "../src/protocol.js";
-import { RespError } from "../src/resp.js";
-import { ElastiCacheIntegrationsSession, parseEndpoint } from "../src/session.js";
-import type { Refresher } from "../src/refresh.js";
-import { MockCache, MockTcpRelay, Reply } from "./mock-cache.js";
+} from "../../src/models.js";
+import { PROTOCOL_VERSION } from "../../src/protocol.js";
+import { RespError } from "../../src/resp.js";
+import { ElastiCacheIntegrationsSession, parseEndpoint } from "../../src/session.js";
+import type { Refresher } from "../../src/refresh.js";
+import { MockCache, MockTcpRelay, Reply } from "../mock-cache.js";
 
 function fakeConnector(
   overrides: Partial<ElastiCacheIntegrationsConnector> = {},

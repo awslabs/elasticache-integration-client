@@ -6,7 +6,6 @@ using System.Diagnostics.Tracing;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using System.Threading.Channels;
 using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
@@ -260,6 +259,32 @@ public class CacheRuntimeTests
         await server.WaitForCloseAsync();
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData(750)]
+    [InlineData(999)]
+    [InlineData(2000)]
+    public async Task InsufficientReplyBudgetDoesNotSendAFrame(int elapsedMs)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, requestTimeoutMs: 1000);
+        var auth = new IamAuthTokenProvider(options.CacheName, options.UserId, options.Region, new RotatingCredentials());
+        var startup = ElastiCacheIntegrationsConnector.OpenAsync(options, auth, """{"version":"1.0"}"""u8.ToArray(), cancellationToken);
+        await HandshakeAsync(server);
+        await using var connection = await startup;
+
+        var request = ElastiCacheIntegrationsProtocol.PrepareRequest(Request);
+        var startedAt = Stopwatch.GetTimestamp() - (long)Math.Ceiling(elapsedMs * (Stopwatch.Frequency / 1000.0));
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(
+            () => connection.RequestAsync(request, cancellationToken, startedAt));
+
+        var refresh = connection.RefreshConfigAsync(cancellationToken);
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("_\r\n");
+        await refresh;
+    }
+
     [Fact(Timeout = 15000)]
     public async Task DeferredTimeoutReleasesCapacityAndLatePushDoesNotAffectNextRequest()
     {
@@ -348,7 +373,7 @@ public class CacheRuntimeTests
     public async Task RejectedConfigRefreshEmitsAnErrorAndKeepsTheCurrentConfig()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
-        using var listener = new CacheEventListener();
+        using var listener = new CacheEventListener(1);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var startup = OpenAsync(server, root, cancellationToken);
@@ -714,21 +739,6 @@ public class CacheRuntimeTests
     {
         await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
         Assert.Equal(["aws.config", """{"version":"1.0"}"""], await server.ReadCommandAsync());
-    }
-
-    private sealed class CacheEventListener : EventListener
-    {
-        public Channel<EventWrittenEventArgs> Events { get; } = Channel.CreateUnbounded<EventWrittenEventArgs>();
-
-        protected override void OnEventSourceCreated(EventSource eventSource)
-        {
-            if (eventSource.Name == "Amazon-ElastiCache-Integrations")
-            {
-                EnableEvents(eventSource, EventLevel.Error);
-            }
-        }
-
-        protected override void OnEventWritten(EventWrittenEventArgs eventData) => Events.Writer.TryWrite(eventData);
     }
 
     private sealed class RotatingCredentials : AWSCredentials

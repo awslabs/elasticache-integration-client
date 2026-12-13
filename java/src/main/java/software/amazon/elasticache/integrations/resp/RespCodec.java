@@ -6,6 +6,7 @@ package software.amazon.elasticache.integrations.resp;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -278,14 +279,11 @@ public final class RespCodec {
             throw new ElastiCacheIntegrationsProtocolError("Invalid array count: " + countStr);
         }
 
-        // *-1 = null array
         if (count == -1) {
             return new DecodeResult(RespNull.INSTANCE, crlfPos + 2);
         }
-        if (count < -1) {
-            throw new ElastiCacheIntegrationsProtocolError("Invalid array count: " + count);
-        }
 
+        // Zero and counts below -1 decode as empty arrays.
         List<RespValue> elements = new ArrayList<>();
         int pos = crlfPos + 2;
         for (int i = 0; i < count; i++) {
@@ -298,13 +296,12 @@ public final class RespCodec {
 
     private static DecodeResult decodePush(byte[] data, int start, int end, int depth)
             throws IncompleteFrame {
+        // Zero and negative counts decode as empty pushes.
         DecodeResult result = decodeArray(data, start, end, depth);
-        if (!(result.getValue() instanceof RespArray)) {
-            throw new ElastiCacheIntegrationsProtocolError(
-                    "Invalid RESP3 push payload: expected a non-null element list");
-        }
-        RespArray array = (RespArray) result.getValue();
-        return new DecodeResult(new RespPush(array.getElements()), result.getPosition());
+        RespValue value = result.getValue();
+        List<RespValue> elements =
+                value instanceof RespNull ? Collections.emptyList() : ((RespArray) value).getElements();
+        return new DecodeResult(new RespPush(elements), result.getPosition());
     }
 
     private static DecodeResult decodeMap(byte[] data, int start, int end, int depth)
