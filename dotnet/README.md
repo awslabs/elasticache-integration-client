@@ -1,10 +1,14 @@
 # ElastiCache Integrations for .NET
 
-This preview library routes eligible DynamoDB requests from the AWS SDK for .NET v4 through ElastiCache Integrations. It targets .NET 8 (`net8.0`). CI exercises it on .NET 8 and .NET 10. The preview package declares minimum versions `4.0.107.3` for `AWSSDK.DynamoDBv2` and `4.0.102.11` for `AWSSDK.Core`. NuGet restores both as dependencies.
+This preview library routes eligible DynamoDB requests from the AWS SDK for .NET v4 through ElastiCache Integrations.
+
+## Requirements
+
+- .NET 8 SDK to build the examples. The library targets `net8.0` and CI exercises it on .NET 8 and .NET 10.
+- AWS SDK for .NET v4. The preview package requires `AWSSDK.DynamoDBv2` 4.0.107.3 or later and `AWSSDK.Core` 4.0.102.11 or later. NuGet restores both as dependencies.
 
 ## Prerequisites and IAM
 
-- Install the .NET 8 SDK to build the example.
 - Use an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled. Run the app from a network that can reach the cache's TLS endpoint and the DynamoDB endpoint. [Set up DynamoDB caching](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ddb-caching-getting-started.html)
 - Use an IAM-enabled ElastiCache user in the user group associated with the cache. The client defaults to `default.iam-user`. For a different user, set `UserId` to that ElastiCache user ID. [ElastiCache IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
 - Make AWS credentials available to the SDK's default credential chain, for example through a configured AWS profile or the workload's IAM role. The same credential provider signs requests to both the cache and DynamoDB. [AWS SDK for .NET v4 credential resolution](https://docs.aws.amazon.com/sdk-for-net/v4/developer-guide/creds-assign.html)
@@ -50,35 +54,25 @@ dotnet add package Amazon.ElastiCache.Integrations --version '[0.0.1-preview]' -
 dotnet restore --source /absolute/path/to/package-feed --source https://api.nuget.org/v3/index.json
 ```
 
-## Read an item from DynamoDB
+## Basic example
 
-Use a table named `ExampleItems` with a string partition key named `Id` and no sort key. Add an item with `Id` set to `example-1`, or change the request to match an existing table and key. Use a cache policy that permits `GetItem` for that table if you want the request to go through the cache.
+Use a table named `ExampleItems` with a string partition key named `Id` and no sort key. Add an item with `Id` set to `example-1`, or change the request to match an existing table and key. Set `AWS_REGION` to the table's Region. Each example is a complete `Program.cs` for the console project above.
 
-Replace `Program.cs` with the following.
+### Before
+
+Create a standard DynamoDB client.
 
 ```csharp
 using Amazon;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
-using Amazon.ElastiCache.Integrations;
 using Amazon.Runtime.Credentials;
 
-var endpoint = Environment.GetEnvironmentVariable("CACHE_ENDPOINT")
-    ?? throw new InvalidOperationException("Set CACHE_ENDPOINT to the cache host:port.");
-var cacheName = Environment.GetEnvironmentVariable("CACHE_NAME")
-    ?? throw new InvalidOperationException("Set CACHE_NAME to the ElastiCache cache name.");
 var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
 var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
+var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
 
-await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
-    credentials,
-    new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) },
-    new ElastiCacheIntegrationsClientOptions
-    {
-        Endpoint = endpoint,
-        CacheName = cacheName,
-        Region = region,
-    });
+using var dynamodb = new AmazonDynamoDBClient(credentials, config);
 
 var response = await dynamodb.GetItemAsync(new GetItemRequest
 {
@@ -88,16 +82,49 @@ var response = await dynamodb.GetItemAsync(new GetItemRequest
 Console.WriteLine(response.Item is { Count: > 0 } item ? item["Id"].S : "Item not found.");
 ```
 
-Substitute your cache endpoint, name, and Region. Use the same Region for the table and cache.
+### After
+
+Create the client with `CreateDynamoDBClientAsync` and supply the cache options. The `GetItemAsync` call is the same. To route that call through the cache, use a cache policy that permits `GetItem` for the table.
+
+```csharp
+using Amazon;
+using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
+using Amazon.ElastiCache.Integrations;
+using Amazon.Runtime.Credentials;
+
+var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
+var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
+var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
+
+var cacheOptions = new ElastiCacheIntegrationsClientOptions
+{
+    Endpoint = Environment.GetEnvironmentVariable("CACHE_ENDPOINT")
+        ?? throw new InvalidOperationException("Set CACHE_ENDPOINT to the cache host:port."),
+    CacheName = Environment.GetEnvironmentVariable("CACHE_NAME")
+        ?? throw new InvalidOperationException("Set CACHE_NAME to the ElastiCache cache name."),
+    Region = region,
+};
+
+await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+    credentials, config, cacheOptions);
+
+var response = await dynamodb.GetItemAsync(new GetItemRequest
+{
+    TableName = "ExampleItems",
+    Key = new Dictionary<string, AttributeValue> { ["Id"] = new() { S = "example-1" } },
+});
+Console.WriteLine(response.Item is { Count: > 0 } item ? item["Id"].S : "Item not found.");
+```
+
+For the cache-enabled example, substitute your cache endpoint and name. Use the same Region for the table and cache.
 
 ```sh
 export CACHE_ENDPOINT=my-cache-abc123.serverless.use1.cache.amazonaws.com:6379
 export CACHE_NAME=my-cache
-export AWS_REGION=us-east-1
-dotnet run --no-restore
 ```
 
-The example prints `example-1` when the item exists. Reuse the client for subsequent requests. Disposing it closes the cache session.
+Run either example with `dotnet run --no-restore`. It prints `example-1` when the item exists. Reuse the client for subsequent requests. Disposing the cache-enabled client closes the cache session.
 
 ## Configuration
 
@@ -141,13 +168,35 @@ If fallback is disabled or the window has expired, a request that times out wait
 
 - If cache capacity is exhausted, eligible requests wait for a slot while reserving a quarter of `CacheRequestTimeoutMs` for the reply. If a request runs out of time before it can send, it goes directly to DynamoDB unless `FallbackDurationSeconds` is `0`.
 - An `AUTH_ERROR` reply to a DynamoDB request starts reconnection and allows that rejected request to go directly to DynamoDB immediately if the fallback policy permits it.
-- A cache request timeout after sending, connection loss while waiting for capacity or a reply, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection reaches the AWS SDK as a retryable transport error. The SDK owns any retry. The adapter never directly replays an ambiguous request.
+- A cache request timeout after sending, connection loss while waiting for capacity or a reply, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection reaches the AWS SDK as a retryable transport error. The SDK owns any retry. A retried write may be applied twice if the first attempt reached DynamoDB.
 
-`Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
+## Errors
+
+To continue with a plain DynamoDB client if the cache connection fails during startup, replace the client creation in the [After example](#after) with the following. This example catches `ElastiCacheIntegrationsConnectionException` and leaves other startup errors for the caller to handle. Calls to DynamoDB go through the client returned by `CreateClientAsync`.
+
+```csharp
+using var dynamodb = await CreateClientAsync();
+
+async Task<AmazonDynamoDBClient> CreateClientAsync()
+{
+    try
+    {
+        return await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+            credentials, config, cacheOptions);
+    }
+    catch (ElastiCacheIntegrationsConnectionException)
+    {
+        Console.Error.WriteLine("Could not connect to ElastiCache. Using DynamoDB directly.");
+        return new AmazonDynamoDBClient(credentials, config);
+    }
+}
+```
 
 ## Cache runtime
 
 `ElastiCacheIntegrationsCache` is public so callers can use the standalone runtime directly with their own routing policy.
+
+`Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
 
 Open an `ElastiCacheIntegrationsCache` with `ElastiCacheIntegrationsClientOptions` and an AWS SDK `AWSCredentials` provider. Supply the cache endpoint (`host:port`), cache name, and AWS region. `UserId` defaults to `default.iam-user`. Use the same credential provider and region as the origin SDK client so cache traffic runs under the intended identity.
 
