@@ -69,9 +69,22 @@ class _AdmissionLimiter:
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         self._lock = threading.Lock()
+        self._capacity = capacity
         self._available = capacity
         self._waiters: deque[_AdmissionWaiter] = deque()
         self._closed = False
+
+    @property
+    def in_flight(self) -> int:
+        """Requests holding a slot plus requests waiting for one."""
+        with self._lock:
+            return self._capacity - self._available + len(self._waiters)
+
+    @property
+    def is_saturated(self) -> bool:
+        """Whether every slot is taken, so the next request would have to wait."""
+        with self._lock:
+            return self._available == 0
 
     def acquire(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
@@ -406,6 +419,16 @@ class ElastiCacheIntegrationsConnector:
         Reconnecting creates a new connector.
         """
         return not self._closed
+
+    @property
+    def in_flight(self) -> int:
+        """Requests sent or waiting for capacity on this connection."""
+        return self._admission.in_flight
+
+    @property
+    def is_saturated(self) -> bool:
+        """Whether this connection has no free capacity for another request."""
+        return self._admission.is_saturated
 
     # --- lifecycle -----------------------------------------------------------
     def connect(self) -> None:

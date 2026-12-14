@@ -821,6 +821,8 @@ def mock_connector() -> ElastiCacheIntegrationsConnector:
     conn.request_timeout_ms = 5000
     # A property autospec leaves as a bare Mock; must be a real bool tests can flip.
     conn.is_alive = True
+    conn.in_flight = 0
+    conn.is_saturated = False
 
     def _execute(command, *args, timeout_ms=None):
         if command == "aws.config":
@@ -838,6 +840,8 @@ def mock_session() -> ElastiCacheIntegrationsSession:
     session = create_autospec(ElastiCacheIntegrationsSession, instance=True)
     session.is_open = True
     session.is_connection_healthy = True
+    session.in_flight = 0
+    session.is_saturated = False
     session.request.return_value = ElastiCacheIntegrationsResponse(
         status_code=200, headers={}, body=b"{}"
     )

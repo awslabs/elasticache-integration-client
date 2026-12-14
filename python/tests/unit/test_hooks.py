@@ -451,12 +451,12 @@ def test_cache_unavailable_reaches_the_application(caught_as):
 
 
 def test_the_session_that_served_the_request_decides_whether_a_failure_is_retryable():
-    """Two sessions take turns. The second is closed when its request fails, so the failure is
+    """The second session serves the request and is closed when it fails, so the failure is
     raised as is, even though the first session is still open."""
     sdk = MockClient()
     first, second = mock_session(), mock_session()
     hooks.ElastiCacheIntegrationsHandle(sdk, _pool_of(first, second))
-    assert _emit(sdk).status_code == 200  # served by `first`
+    first.is_connection_healthy = False  # The pool prefers a healthy session, so `second` serves.
     second.is_open = False
     second.request.side_effect = ElastiCacheIntegrationsConnectionLost("connection closed")
 

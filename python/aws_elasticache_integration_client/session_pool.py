@@ -5,11 +5,13 @@
 
 Each session has its own connection, reconnect loop, config refresh and re-AUTH. A pool does not
 raise throughput in Python, because one core runs the client. A small request can go on a
-connection other than the one reading a large reply. Requests are assigned in turn, not by load.
+connection other than the one reading a large reply. A request takes the less busy of two sessions
+picked at random.
 """
 
 from __future__ import annotations
 
+import random
 import threading
 from collections.abc import Callable, Sequence
 
@@ -22,6 +24,11 @@ def _close_quietly(session: ElastiCacheIntegrationsSession) -> None:
         session.close()
     except Exception:
         pass
+
+
+def _load(session: ElastiCacheIntegrationsSession) -> tuple[bool, int]:
+    """Sort key that puts the best session to send to first: healthy, then fewest requests in flight."""
+    return (not session.is_connection_healthy, session.in_flight)
 
 
 class ElastiCacheIntegrationsSessionPool:
@@ -48,8 +55,6 @@ class ElastiCacheIntegrationsSessionPool:
         self._close_callback = close_callback
         self._close_lock = threading.Lock()
         self._closed = False
-        self._cursor = 0
-        self._cursor_lock = threading.Lock()
 
     @classmethod
     def open(
@@ -128,23 +133,26 @@ class ElastiCacheIntegrationsSessionPool:
         return cls([session for session in opened_sessions if session], close_callback)
 
     def next(self) -> ElastiCacheIntegrationsSession:
-        """Pick the session for one request: the next in turn whose connection is healthy.
+        """Pick the session for one request: the less busy of two picked at random.
 
-        When none is healthy, pick the next in turn anyway. That session applies its own
-        reconnect wait and fallback window.
+        A session with a healthy connection beats one without, then the one with fewer requests in
+        flight wins. This takes constant time whatever the pool size. When the winner is down or
+        has no free capacity, look at every session and take the best one. When none is healthy,
+        keep the winner, so requests spread across sessions and each applies its own reconnect
+        wait and fallback window.
         """
         size = len(self._sessions)
-        with self._cursor_lock:
-            start = self._cursor % size
-            for offset in range(size):
-                index = (start + offset) % size
-                if self._sessions[index].is_connection_healthy:
-                    # Continue after the session picked, so the one after a down session does
-                    # not get its turn too.
-                    self._cursor = index + 1
-                    return self._sessions[index]
-            self._cursor = start + 1
-        return self._sessions[start]
+        if size == 1:
+            return self._sessions[0]
+        first = random.randrange(size)
+        second = random.randrange(size - 1)
+        if second >= first:
+            second += 1
+        winner = min(self._sessions[first], self._sessions[second], key=_load)
+        if winner.is_connection_healthy and not winner.is_saturated:
+            return winner
+        best = min(self._sessions, key=_load)
+        return best if best.is_connection_healthy else winner
 
     def close(self) -> None:
         """Close every session, then run the close callback once. Idempotent.

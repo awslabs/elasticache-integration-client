@@ -74,7 +74,8 @@ class ElastiCacheIntegrationsClientConfiguration:
             own reconnect loop, cache policy refresh and sign-in. Must be a whole number of at
             least 1. Defaults to 1. More connections do not raise throughput in Python, where one
             core runs the client. With more than one, a small request can go on a connection
-            other than the one reading a large reply. Requests are assigned in turn, not by load.
+            other than the one reading a large reply. A request takes the less busy of two
+            connections picked at random.
 
     Building the configuration raises :class:`~aws_elasticache_integration_client.exceptions.ElastiCacheIntegrationsConfigError` for a value
     that is not usable.

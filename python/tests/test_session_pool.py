@@ -13,6 +13,7 @@ from collections import Counter
 
 import pytest
 
+from aws_elasticache_integration_client import session_pool
 from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsAuthError,
 )
@@ -32,6 +33,8 @@ class FakeSession:
     def __init__(self) -> None:
         self.is_open = True
         self.is_connection_healthy = True
+        self.in_flight = 0
+        self.is_saturated = False
         self.close_count = 0
 
     def close(self) -> None:
@@ -55,29 +58,82 @@ def _sessions(count):
     return [FakeSession() for _ in range(count)]
 
 
-def test_requests_are_spread_across_every_session():
+def _compare(monkeypatch, first, second):
+    """Make the next ``pool.next()`` compare the sessions at these two positions."""
+    draws = iter([first, second if second < first else second - 1])
+    monkeypatch.setattr(session_pool.random, "randrange", lambda _size: next(draws))
+
+
+def test_requests_reach_every_session_when_load_is_equal():
     sessions = _sessions(4)
     pool = ElastiCacheIntegrationsSessionPool(sessions)
 
-    picks = Counter(id(pool.next()) for _ in range(400))
-
-    assert picks == {id(session): 100 for session in sessions}
+    assert {id(pool.next()) for _ in range(400)} == {id(session) for session in sessions}
 
 
-def test_unhealthy_session_is_skipped_while_another_is_healthy():
+def test_the_session_with_fewer_requests_in_flight_wins(monkeypatch):
+    sessions = _sessions(3)
+    sessions[0].in_flight = 5
+    pool = ElastiCacheIntegrationsSessionPool(sessions)
+
+    _compare(monkeypatch, 0, 1)
+    assert pool.next() is sessions[1]
+    _compare(monkeypatch, 1, 0)
+    assert pool.next() is sessions[1]
+
+
+def test_a_healthy_session_beats_an_idle_session_that_is_down(monkeypatch):
+    sessions = _sessions(3)
+    sessions[0].is_connection_healthy = False
+    sessions[1].in_flight = 9
+    pool = ElastiCacheIntegrationsSessionPool(sessions)
+
+    _compare(monkeypatch, 0, 1)
+
+    assert pool.next() is sessions[1]
+
+
+def test_a_session_that_is_down_is_never_picked_while_another_is_healthy():
     sessions = _sessions(3)
     sessions[1].is_connection_healthy = False
     pool = ElastiCacheIntegrationsSessionPool(sessions)
 
-    assert all(pool.next() is not sessions[1] for _ in range(30))
+    assert all(pool.next() is not sessions[1] for _ in range(300))
 
 
-def test_picks_alternate_between_healthy_sessions_when_one_is_down():
+def test_healthy_sessions_share_requests_evenly_when_one_is_down():
     sessions = _sessions(3)
     sessions[1].is_connection_healthy = False
     pool = ElastiCacheIntegrationsSessionPool(sessions)
 
-    assert [pool.next() for _ in range(4)] == [sessions[0], sessions[2], sessions[0], sessions[2]]
+    picks = Counter(id(pool.next()) for _ in range(1000))
+
+    assert 400 < picks[id(sessions[0])] < 600
+    assert 400 < picks[id(sessions[2])] < 600
+
+
+def test_when_both_compared_sessions_are_down_a_healthy_one_is_picked(monkeypatch):
+    sessions = _sessions(3)
+    sessions[0].is_connection_healthy = False
+    sessions[1].is_connection_healthy = False
+    pool = ElastiCacheIntegrationsSessionPool(sessions)
+
+    _compare(monkeypatch, 0, 1)
+
+    assert pool.next() is sessions[2]
+
+
+def test_when_both_compared_sessions_are_full_one_with_capacity_is_picked(monkeypatch):
+    sessions = _sessions(3)
+    for session in sessions[:2]:
+        session.in_flight = 100
+        session.is_saturated = True
+    sessions[2].in_flight = 3
+    pool = ElastiCacheIntegrationsSessionPool(sessions)
+
+    _compare(monkeypatch, 0, 1)
+
+    assert pool.next() is sessions[2]
 
 
 def test_when_no_session_is_healthy_requests_still_reach_a_session():
@@ -86,19 +142,27 @@ def test_when_no_session_is_healthy_requests_still_reach_a_session():
         session.is_connection_healthy = False
     pool = ElastiCacheIntegrationsSessionPool(sessions)
 
-    picks = {id(pool.next()) for _ in range(30)}
+    assert {id(pool.next()) for _ in range(300)} == {id(session) for session in sessions}
 
-    assert picks == {id(session) for session in sessions}
+
+def test_a_pool_of_one_returns_its_session_without_drawing_a_random_number(monkeypatch):
+    def fail(_size):
+        raise AssertionError("a pool of one needs no random choice")
+
+    monkeypatch.setattr(session_pool.random, "randrange", fail)
+    session = FakeSession()
+
+    assert ElastiCacheIntegrationsSessionPool([session]).next() is session
 
 
 def test_next_is_safe_from_many_threads():
     sessions = _sessions(4)
     pool = ElastiCacheIntegrationsSessionPool(sessions)
-    picks: list[int] = []
+    picks: list[object] = []
     lock = threading.Lock()
 
     def pick_many():
-        mine = [id(pool.next()) for _ in range(1000)]
+        mine = [pool.next() for _ in range(1000)]
         with lock:
             picks.extend(mine)
 
@@ -108,7 +172,8 @@ def test_next_is_safe_from_many_threads():
     for thread in threads:
         thread.join()
 
-    assert Counter(picks) == {id(session): 2000 for session in sessions}
+    assert len(picks) == 8000
+    assert all(pick in sessions for pick in picks)
 
 
 def test_open_opens_every_session_at_the_same_time():
@@ -242,19 +307,26 @@ def test_a_request_that_falls_back_on_one_session_leaves_the_others_untouched():
         return default_execute(command, *args, timeout_ms=timeout_ms)
 
     failing.execute.side_effect = reject_requests
-    pool = ElastiCacheIntegrationsSessionPool.open(
-        [
-            lambda: ElastiCacheIntegrationsSession(lambda: failing),
-            lambda: ElastiCacheIntegrationsSession(lambda: healthy),
-        ]
-    )
+    opened: list[ElastiCacheIntegrationsSession] = []
+
+    def open_session(connector):
+        def factory():
+            session = ElastiCacheIntegrationsSession(lambda: connector)
+            opened.append(session)
+            return session
+
+        return factory
+
+    pool = ElastiCacheIntegrationsSessionPool.open([open_session(failing), open_session(healthy)])
     try:
         request = ElastiCacheIntegrationsRequest(
             method="POST",
             url="https://dynamodb.us-east-1.amazonaws.com/",
             metadata=RequestMetadata(service="dynamodb", operation="GetItem"),
         )
-        first, second = pool.next(), pool.next()
+        # Opened on parallel threads, so the order they finished in is not the order of the list.
+        first = next(s for s in opened if s._connection_manager.connector is failing)
+        second = next(s for s in opened if s._connection_manager.connector is healthy)
 
         assert first.request(request) is None
         assert second.request(request).status_code == 200

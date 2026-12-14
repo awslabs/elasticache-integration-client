@@ -159,11 +159,11 @@ Requests for the tables and operations you choose in [`cache_policy_overrides`](
 
 ## Connections
 
-The client opens [`connection_pool_size`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total.
+The client opens [`connection_pool_size`](#configuration) connections to the cache, 1 by default. Each request goes to the less busy of two connections picked at random, and a connection that is connected beats one that is not. Each connection allows 100 requests in flight, so the client allows `connection_pool_size` × 100 in total. When the connection picked is full, the request goes to the least busy connection that is connected.
 
 More connections do not raise throughput in Python. One core runs the client, so more connections add threads, TLS connections and IAM sign-ins without adding capacity.
 
-Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. Requests take the connections in turn, not by load, so a small request can still wait behind a large reply, but less often.
+Raise `connection_pool_size` when small requests wait behind large replies. On one connection, a small request waits behind a large reply that is still being read. With several connections, it can use another one. A request takes the less busy of two connections, so it usually avoids one that is reading a large reply. It can still land on one when both are busy.
 
 Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background threads for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
 
