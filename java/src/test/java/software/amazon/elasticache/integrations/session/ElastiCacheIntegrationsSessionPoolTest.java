@@ -11,9 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -26,52 +26,89 @@ import software.amazon.elasticache.integrations.exception.ElastiCacheIntegration
 class ElastiCacheIntegrationsSessionPoolTest {
 
     @Test
-    void requestsAreSpreadAcrossEverySession() {
+    void requestsReachEverySessionWhenLoadIsEqual() {
         List<FakeSession> sessions = sessions(4);
         ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
         pool.open();
 
-        Map<ElastiCacheIntegrationsSession, Integer> picks = new HashMap<>();
+        Set<ElastiCacheIntegrationsSession> picked = new HashSet<>();
         for (int i = 0; i < 400; i++) {
-            picks.merge(pool.next(), 1, Integer::sum);
+            picked.add(pool.next());
         }
 
-        assertEquals(4, picks.size());
-        for (FakeSession session : sessions) {
-            assertEquals(100, picks.get(session));
-        }
+        assertEquals(new HashSet<>(sessions), picked);
     }
 
     @Test
-    void unhealthySessionIsSkippedWhileAnotherIsHealthy() {
+    void theSessionWithFewerRequestsInFlightWins() {
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(0).inFlight = 5;
+
+        assertSame(sessions.get(1), comparing(sessions, 0, 1).next());
+        assertSame(sessions.get(1), comparing(sessions, 1, 0).next());
+    }
+
+    @Test
+    void aHealthySessionBeatsAnIdleSessionThatIsDown() {
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(0).healthy = false;
+        sessions.get(1).inFlight = 9;
+
+        assertSame(sessions.get(1), comparing(sessions, 0, 1).next());
+    }
+
+    @Test
+    void aSessionThatIsDownIsNeverPickedWhileAnotherIsHealthy() {
         List<FakeSession> sessions = sessions(3);
         sessions.get(1).healthy = false;
         ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
         pool.open();
 
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 300; i++) {
             assertTrue(pool.next() != sessions.get(1));
         }
     }
 
     @Test
-    void picksAlternateBetweenHealthySessionsWhenOneIsDown() {
+    void healthySessionsShareRequestsEvenlyWhenOneIsDown() {
         List<FakeSession> sessions = sessions(3);
         sessions.get(1).healthy = false;
         ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
         pool.open();
 
-        List<ElastiCacheIntegrationsSession> picks = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            picks.add(pool.next());
+        int first = 0;
+        for (int i = 0; i < 1000; i++) {
+            if (pool.next() == sessions.get(0)) {
+                first++;
+            }
         }
 
-        assertEquals(
-                Arrays.asList(sessions.get(0), sessions.get(2), sessions.get(0), sessions.get(2)), picks);
+        assertTrue(first > 400 && first < 600, "picks of the first session: " + first);
     }
 
     @Test
-    void whenNoSessionIsHealthyRequestsStillReachASession() {
+    void whenBothComparedSessionsAreDownAHealthyOneIsPicked() {
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(0).healthy = false;
+        sessions.get(1).healthy = false;
+
+        assertSame(sessions.get(2), comparing(sessions, 0, 1).next());
+    }
+
+    @Test
+    void whenBothComparedSessionsAreFullOneWithCapacityIsPicked() {
+        List<FakeSession> sessions = sessions(3);
+        for (FakeSession session : sessions.subList(0, 2)) {
+            session.inFlight = 100;
+            session.saturated = true;
+        }
+        sessions.get(2).inFlight = 3;
+
+        assertSame(sessions.get(2), comparing(sessions, 0, 1).next());
+    }
+
+    @Test
+    void whenNoSessionIsHealthyRequestsStillReachEverySession() {
         // The session then applies its own reconnect wait and fallback window, as with one connection.
         List<FakeSession> sessions = sessions(3);
         for (FakeSession session : sessions) {
@@ -80,12 +117,27 @@ class ElastiCacheIntegrationsSessionPoolTest {
         ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
         pool.open();
 
-        Map<ElastiCacheIntegrationsSession, Integer> picks = new HashMap<>();
-        for (int i = 0; i < 30; i++) {
-            picks.merge(pool.next(), 1, Integer::sum);
+        Set<ElastiCacheIntegrationsSession> picked = new HashSet<>();
+        for (int i = 0; i < 300; i++) {
+            picked.add(pool.next());
         }
 
-        assertEquals(3, picks.size());
+        assertEquals(new HashSet<>(sessions), picked);
+    }
+
+    @Test
+    void aPoolOfOneReturnsItsSessionWithoutDrawingARandomNumber() {
+        List<FakeSession> sessions = sessions(1);
+        ElastiCacheIntegrationsSessionPool pool =
+                new ElastiCacheIntegrationsSessionPool(
+                        sessions,
+                        Thread::new,
+                        bound -> {
+                            throw new AssertionError("a pool of one needs no random choice");
+                        });
+        pool.open();
+
+        assertSame(sessions.get(0), pool.next());
     }
 
     @Test
@@ -246,6 +298,18 @@ class ElastiCacheIntegrationsSessionPoolTest {
                 () -> new ElastiCacheIntegrationsSessionPool(new ArrayList<>()));
     }
 
+    /** A pool whose next pick compares the sessions at these two positions. */
+    private static ElastiCacheIntegrationsSessionPool comparing(
+            List<FakeSession> sessions, int first, int second) {
+        int[] draws = {first, second < first ? second : second - 1};
+        AtomicInteger drawn = new AtomicInteger();
+        ElastiCacheIntegrationsSessionPool pool =
+                new ElastiCacheIntegrationsSessionPool(
+                        sessions, Thread::new, bound -> draws[drawn.getAndIncrement()]);
+        pool.open();
+        return pool;
+    }
+
     private static List<FakeSession> sessions(int count) {
         FakeSession[] sessions = new FakeSession[count];
         for (int i = 0; i < count; i++) {
@@ -261,6 +325,8 @@ class ElastiCacheIntegrationsSessionPoolTest {
     private static final class FakeSession extends ElastiCacheIntegrationsSession {
         private volatile boolean open;
         private volatile boolean healthy = true;
+        private volatile int inFlight;
+        private volatile boolean saturated;
         private volatile OpenAction onOpen = () -> {};
         private final AtomicInteger closeCount = new AtomicInteger();
         private volatile RuntimeException closeFailure;
@@ -302,6 +368,16 @@ class ElastiCacheIntegrationsSessionPoolTest {
         @Override
         boolean isConnectionHealthy() {
             return open && healthy;
+        }
+
+        @Override
+        int inFlight() {
+            return inFlight;
+        }
+
+        @Override
+        boolean isSaturated() {
+            return saturated;
         }
     }
 }

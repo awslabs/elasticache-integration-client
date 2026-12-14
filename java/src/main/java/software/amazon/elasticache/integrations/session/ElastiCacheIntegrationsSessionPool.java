@@ -7,20 +7,22 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntUnaryOperator;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConnectionError;
 
 /**
  * Sessions that requests are spread across, each with its own connection, reconnect loop, config
  * refresh and re-AUTH. A connection writes one request to its socket at a time, so more connections
- * let more callers send at once.
+ * let more callers send at once. A request takes the less busy of two sessions picked at random.
  */
 final class ElastiCacheIntegrationsSessionPool {
     private static final AtomicInteger THREAD_IDS = new AtomicInteger();
 
     private final List<ElastiCacheIntegrationsSession> sessions;
     private final ThreadFactory openerThreads;
-    private final AtomicInteger cursor = new AtomicInteger();
+    private final IntUnaryOperator randomIndex;
 
     ElastiCacheIntegrationsSessionPool(List<? extends ElastiCacheIntegrationsSession> sessions) {
         this(
@@ -33,11 +35,20 @@ final class ElastiCacheIntegrationsSessionPool {
     /** Package-private for testing: tests pass a factory that fails to create a thread. */
     ElastiCacheIntegrationsSessionPool(
             List<? extends ElastiCacheIntegrationsSession> sessions, ThreadFactory openerThreads) {
+        this(sessions, openerThreads, bound -> ThreadLocalRandom.current().nextInt(bound));
+    }
+
+    /** Package-private for testing: tests pass the random choice of sessions. */
+    ElastiCacheIntegrationsSessionPool(
+            List<? extends ElastiCacheIntegrationsSession> sessions,
+            ThreadFactory openerThreads,
+            IntUnaryOperator randomIndex) {
         if (sessions.isEmpty()) {
             throw new IllegalArgumentException("a session pool needs at least one session");
         }
         this.sessions = Collections.unmodifiableList(new ArrayList<>(sessions));
         this.openerThreads = openerThreads;
+        this.randomIndex = randomIndex;
     }
 
     /** A pool of one session, which behaves like that session alone. */
@@ -50,25 +61,41 @@ final class ElastiCacheIntegrationsSessionPool {
     }
 
     /**
-     * Pick the session for one request: the next one in turn whose connection is healthy. When none
-     * is, the next one in turn, which then applies its own reconnect wait and fallback window.
+     * Pick the session for one request: the less busy of two picked at random. A session with a
+     * healthy connection beats one without, then the one with fewer requests in flight wins. This
+     * takes constant time whatever the pool size. When the winner is down or has no free capacity,
+     * look at every session and take the best one. When none is healthy, keep the winner, so requests
+     * spread across sessions and each applies its own reconnect wait and fallback window.
      */
     ElastiCacheIntegrationsSession next() {
         int size = sessions.size();
-        int start = Math.floorMod(cursor.getAndIncrement(), size);
-        for (int i = 0; i < size; i++) {
-            int index = (start + i) % size;
-            ElastiCacheIntegrationsSession candidate = sessions.get(index);
-            if (candidate.isConnectionHealthy()) {
-                if (i > 0) {
-                    // Continue after the session picked, so the one after a down session does
-                    // not get its turn too. A race with another caller only reorders picks.
-                    cursor.set(index + 1);
-                }
-                return candidate;
-            }
+        if (size == 1) {
+            return sessions.get(0);
         }
-        return sessions.get(start);
+        int first = randomIndex.applyAsInt(size);
+        int second = randomIndex.applyAsInt(size - 1);
+        if (second >= first) {
+            second++;
+        }
+        ElastiCacheIntegrationsSession winner = lessLoaded(sessions.get(first), sessions.get(second));
+        if (winner.isConnectionHealthy() && !winner.isSaturated()) {
+            return winner;
+        }
+        ElastiCacheIntegrationsSession best = sessions.get(0);
+        for (int i = 1; i < size; i++) {
+            best = lessLoaded(best, sessions.get(i));
+        }
+        return best.isConnectionHealthy() ? best : winner;
+    }
+
+    /** The session to send to: healthy over down, then fewer requests in flight, then {@code a}. */
+    private static ElastiCacheIntegrationsSession lessLoaded(
+            ElastiCacheIntegrationsSession a, ElastiCacheIntegrationsSession b) {
+        boolean aHealthy = a.isConnectionHealthy();
+        if (aHealthy != b.isConnectionHealthy()) {
+            return aHealthy ? a : b;
+        }
+        return b.inFlight() < a.inFlight() ? b : a;
     }
 
     /**

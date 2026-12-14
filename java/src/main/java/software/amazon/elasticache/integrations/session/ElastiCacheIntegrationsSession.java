@@ -804,6 +804,18 @@ class ElastiCacheIntegrationsSession implements Closeable {
         return state == State.OPEN && active != null && active.isReady();
     }
 
+    /** Return the requests sent or waiting for capacity on the current connection, or 0 with none. */
+    int inFlight() {
+        ElastiCacheIntegrationsConnector active = connector;
+        return active != null ? active.inFlight() : 0;
+    }
+
+    /** Return whether the current connection has no free capacity, or false with none. */
+    boolean isSaturated() {
+        ElastiCacheIntegrationsConnector active = connector;
+        return active != null && active.isSaturated();
+    }
+
     private ConnectionSnapshot initializeWithTimeout(
             ElastiCacheIntegrationsConnector next, long timeoutMs) {
         FutureTask<ConnectionSnapshot> task = new FutureTask<>(() -> initialize(next));

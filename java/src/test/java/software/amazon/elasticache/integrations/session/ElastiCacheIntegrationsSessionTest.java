@@ -609,6 +609,26 @@ class ElastiCacheIntegrationsSessionTest {
         }
     }
 
+    @Test
+    void sessionReportsTheLoadOfItsConnection() {
+        TestConnector connector = new TestConnector();
+        ElastiCacheIntegrationsSession session =
+                new ElastiCacheIntegrationsSession(connector, TEST_USER, TEST_TOKEN);
+        try {
+            assertEquals(0, session.inFlight());
+            assertFalse(session.isSaturated());
+
+            session.open();
+            connector.inFlight = 4;
+            connector.saturated = true;
+
+            assertEquals(4, session.inFlight());
+            assertTrue(session.isSaturated());
+        } finally {
+            session.close();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"GetItem", "PutItem"})
     void authErrorPassesThroughAndStartsReconnect(String operation) {
@@ -1797,6 +1817,8 @@ class ElastiCacheIntegrationsSessionTest {
 
     private static class TestConnector extends ElastiCacheIntegrationsConnector {
         private volatile boolean dead;
+        private volatile int inFlight;
+        private volatile boolean saturated;
         private final boolean failConnect;
         private final String predicateExpression;
         private final AtomicInteger requestCount = new AtomicInteger();
@@ -1878,6 +1900,16 @@ class ElastiCacheIntegrationsSessionTest {
         @Override
         public boolean isReady() {
             return !dead;
+        }
+
+        @Override
+        public int inFlight() {
+            return inFlight;
+        }
+
+        @Override
+        public boolean isSaturated() {
+            return saturated;
         }
 
         @Override

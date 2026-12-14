@@ -229,7 +229,7 @@ Requests with a request-level credentials provider or credentials identity provi
 
 ## Connections
 
-The client opens [`connectionPoolSize`](#configuration) connections to the cache, 32 by default. Each request goes to the next connection in turn that is connected, so requests from many threads are sent at the same time. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total. With `installAsync`, the [`asyncExecutor`](#configuration) also limits how many requests are in flight: the default has 100 threads.
+The client opens [`connectionPoolSize`](#configuration) connections to the cache, 32 by default. Each request goes to the less busy of two connections picked at random, and a connection that is connected beats one that is not, so requests from many threads are sent at the same time. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total. When the connection picked is full, the request goes to the least busy connection that is connected. With `installAsync`, the [`asyncExecutor`](#configuration) also limits how many requests are in flight: the default has 100 threads.
 
 Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
 
