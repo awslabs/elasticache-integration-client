@@ -134,14 +134,31 @@ final class LiveItems implements AutoCloseable {
         waitForOrigin(item, false);
     }
 
+    /** Deletes every item the test created, then throws if any delete failed. */
     @Override
     public void close() {
+        List<String> failures = new ArrayList<>();
         for (String id : ids) {
-            origin.deleteItem(
-                    DeleteItemRequest.builder()
-                            .tableName(table)
-                            .key(Collections.singletonMap("id", AttributeValue.fromS(id)))
-                            .build());
+            try {
+                origin.deleteItem(
+                        DeleteItemRequest.builder()
+                                .tableName(table)
+                                .key(Collections.singletonMap("id", AttributeValue.fromS(id)))
+                                .build());
+            } catch (RuntimeException e) {
+                failures.add(id + ": " + e.getMessage());
+            }
+        }
+        if (!failures.isEmpty()) {
+            throw new AssertionFailedError(
+                    "could not delete "
+                            + failures.size()
+                            + " of "
+                            + ids.size()
+                            + " items from "
+                            + table
+                            + ":\n"
+                            + String.join("\n", failures));
         }
     }
 }

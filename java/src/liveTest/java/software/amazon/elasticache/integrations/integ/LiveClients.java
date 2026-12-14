@@ -22,14 +22,14 @@ import software.amazon.elasticache.integrations.session.ElastiCacheIntegrationsC
  * The DynamoDB clients of a live run. {@code origin} is a plain client that seeds and checks the
  * table. {@code cached} and {@code cachedAsync} have ElastiCache Integrations installed, through
  * {@code install} and {@code installAsync}. Installing connects, so the whole run shares one of
- * each. Both fail a GetItem, Query, Scan or BatchGetItem that reaches DynamoDB directly instead of
- * through the cache.
+ * each. Both fail a GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or BatchWriteItem that
+ * reaches DynamoDB directly instead of through the cache.
  */
 final class LiveClients implements AutoCloseable {
 
     /** Operations the live cache serves. A cached client fails one that reaches DynamoDB directly. */
     private static final Set<String> CACHED_OPERATIONS =
-            Set.of("GetItem", "Query", "Scan", "BatchGetItem");
+            Set.of("GetItem", "Query", "Scan", "BatchGetItem", "PutItem", "DeleteItem", "BatchWriteItem");
 
     final LiveSettings settings;
     final DynamoDbClient origin;
@@ -74,7 +74,7 @@ final class LiveClients implements AutoCloseable {
     /**
      * Wraps the origin HTTP client of {@code cached} so a cached operation that falls back fails. The
      * client sends a request through it only when the cache did not serve it, so a call here means
-     * the client sent the request to DynamoDB itself. Writes still go through.
+     * the client sent the request to DynamoDB itself.
      */
     private static SdkHttpClient refuseDirectReads(SdkHttpClient delegate) {
         return new SdkHttpClient() {

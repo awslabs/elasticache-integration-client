@@ -76,8 +76,15 @@ final class E2eSupport implements AutoCloseable {
         }
     }
 
-    void deleteFromOrigin() {
+    /**
+     * Deletes the item from DynamoDB and waits until a normal read misses it. A cached read that
+     * still returns the item is then a cache hit, not a stale read from DynamoDB.
+     */
+    void deleteFromOrigin() throws InterruptedException {
         origin.deleteItem(DeleteItemRequest.builder().tableName(tableName).key(key).build());
+        while (!origin.getItem(getRequest()).item().isEmpty()) {
+            Thread.sleep(10);
+        }
     }
 
     void requireItem(Map<String, AttributeValue> found) {
@@ -93,7 +100,7 @@ final class E2eSupport implements AutoCloseable {
     @Override
     public void close() {
         try {
-            deleteFromOrigin();
+            origin.deleteItem(DeleteItemRequest.builder().tableName(tableName).key(key).build());
         } finally {
             origin.close();
         }
