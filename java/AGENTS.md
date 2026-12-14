@@ -28,6 +28,8 @@
   production concern.
 - `src/test/.../mock/`: MockCache, MockTlsServer, and MockTcpProxy (a TCP relay
   that can drop connections, for reconnect tests) for integration testing.
+- `src/liveTest/java/.../integ/`: JUnit 5 tests tagged `live`, run only by `./gradlew liveTest`
+  against a real cache and DynamoDB table.
 - `build.gradle.kts`: Gradle Kotlin DSL build configuration.
 
 ## Validation
@@ -44,6 +46,9 @@
   `./gradlew test --tests "ClassName"` or
   `./gradlew test --tests "ClassName.methodName"`.
 - Run all tests with `./gradlew test`.
+- Run the live tests with `./gradlew liveTest`. They need a real ElastiCache cache, a DynamoDB table
+  and AWS credentials, and fail without `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME`.
+  `./gradlew test` and `./gradlew build` do not run them, and `./gradlew build` compiles them.
 - Use `./gradlew clean` before builds when investigating stale class issues.
 - Before reporting completion, state which validation commands actually ran and
   whether any expected checks were not run.
