@@ -10,6 +10,7 @@ The session and the auth provider are faked so no network or credentials are nee
 """
 
 import datetime
+import enum
 import gc
 import importlib
 import weakref
@@ -338,7 +339,9 @@ def test_client_passes_connection_timeout_to_the_session(monkeypatch, requested,
     assert built["policy"].connection_timeout_ms == expected
 
 
-@pytest.mark.parametrize("bad", [0, -1, True, 1.5, 5000.0, float("nan"), float("inf"), "2000"])
+@pytest.mark.parametrize(
+    "bad", [0, -1, True, 1.5, 5000.0, float("nan"), float("inf"), "2000", 2**31, 10**13]
+)
 def test_client_configuration_rejects_unusable_connection_timeout(bad):
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         ElastiCacheIntegrationsClientConfiguration(connection_timeout=bad)
@@ -353,10 +356,16 @@ def test_client_configuration_rejects_unusable_connection_timeout(bad):
         ("cache_request_timeout", float("inf")),
         ("cache_request_timeout", 1.5),
         ("cache_request_timeout", "5000"),
+        ("cache_request_timeout", 2**31),
+        ("cache_request_timeout", 10**13),
         ("fallback_duration", 0.5),
+        ("fallback_duration", 10**9 + 1),
+        ("fallback_duration", 10**309),
         ("cache_policy_overrides", []),
         ("cache_policy_timeout", 0),
         ("cache_policy_timeout", "600"),
+        ("cache_policy_timeout", 10**9 + 1),
+        ("cache_policy_timeout", 10**309),
         ("iam_token_refresh_delay", 0),
         ("iam_token_refresh_delay", True),
         ("iam_token_refresh_delay", float("nan")),
@@ -371,6 +380,41 @@ def test_client_configuration_rejects_unusable_connection_timeout(bad):
 def test_client_configuration_rejects_unusable_values(field, bad):
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         ElastiCacheIntegrationsClientConfiguration(**{field: bad})
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("cache_request_timeout", 2**31 - 1),
+        ("connection_timeout", 2**31 - 1),
+        ("fallback_duration", 10**9),
+        ("fallback_duration", -(10**12)),
+        ("fallback_duration", -(10**309)),
+        ("cache_policy_timeout", 10**9),
+    ],
+)
+def test_client_configuration_accepts_values_at_the_limit(field, value):
+    assert getattr(ElastiCacheIntegrationsClientConfiguration(**{field: value}), field) == value
+
+
+class _Fallback(enum.IntEnum):
+    UNLIMITED = -1
+    OFF = 0
+    ONE_MINUTE = 60
+    TOO_LONG = 10**9 + 1
+
+
+@pytest.mark.parametrize("value", [_Fallback.UNLIMITED, _Fallback.OFF, _Fallback.ONE_MINUTE])
+def test_client_configuration_accepts_an_int_enum_fallback_duration(value):
+    assert (
+        ElastiCacheIntegrationsClientConfiguration(fallback_duration=value).fallback_duration
+        is value
+    )
+
+
+def test_client_configuration_rejects_an_int_enum_fallback_duration_above_the_limit():
+    with pytest.raises(ElastiCacheIntegrationsConfigError):
+        ElastiCacheIntegrationsClientConfiguration(fallback_duration=_Fallback.TOO_LONG)
 
 
 def test_client_passes_the_fallback_duration_to_the_session(monkeypatch):

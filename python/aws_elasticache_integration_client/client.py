@@ -35,6 +35,15 @@ from aws_elasticache_integration_client.session import (
 #: on the 15-minute token. The toolkit re-validates; this is the user-facing check.
 MAX_IAM_TOKEN_REFRESH_DELAY = 880
 
+#: Largest timeout, in milliseconds, for cache_request_timeout and connection_timeout. Well
+#: inside what Python's timers can wait on (threading.TIMEOUT_MAX).
+MAX_TIMEOUT_MS = 2**31 - 1
+
+#: Largest duration, in seconds, for fallback_duration and cache_policy_timeout. Bigger
+#: values cannot be turned into a deadline: Python raises OverflowError for an int too
+#: large for a float.
+MAX_DURATION_SECONDS = 10**9
+
 
 @dataclass(frozen=True, kw_only=True)
 class ElastiCacheIntegrationsClientConfiguration:
@@ -42,16 +51,17 @@ class ElastiCacheIntegrationsClientConfiguration:
 
     Attributes:
         cache_request_timeout: Maximum time, in milliseconds, to wait for each ElastiCacheIntegrations request
-            response. Defaults to 5000.
+            response. Defaults to 5000, at most 2147483647.
         connection_timeout: How long, in milliseconds, ElastiCacheIntegrations tries to connect at startup, and how
-            long a request waits for reconnection after a connection is lost. Defaults to 5000.
+            long a request waits for reconnection after a connection is lost. Defaults to 5000, at
+            most 2147483647.
         fallback_duration: How long, in seconds, routed requests may use the origin service
             after an outage's reconnect wait ends without a connection. The window is shared
             by requests during one outage. A later outage gets a new window after recovery.
 
             * ``None`` (the default) or any negative value: allow fallback for the rest of
               the outage.
-            * ``N > 0``: allow fallback for N seconds. Later requests raise
+            * ``N > 0``: allow fallback for N seconds, at most 10**9. Later requests raise
               :class:`~aws_elasticache_integration_client.exceptions.ElastiCacheIntegrationsCacheUnavailable`.
             * ``0``: disable fallback. Requests raise as soon as the reconnect wait ends.
         cache_policy_overrides: Optional settings that change what ElastiCacheIntegrations caches:
@@ -61,7 +71,7 @@ class ElastiCacheIntegrationsClientConfiguration:
             than naming the one that should not. Sent through the internal ``aws.config`` command.
         cache_policy_timeout: How long, in seconds, ElastiCacheIntegrations may use a cache policy without
             confirmation from the cache. After this time, ElastiCacheIntegrations reconnects to get a current policy.
-            Defaults to 3600 seconds and must be a positive whole number.
+            Defaults to 3600 seconds and must be a positive whole number, at most 10**9.
         iam_token_refresh_delay: How long, in seconds, after a token is issued before the IAM
             toolkit signs a replacement in the background, while callers keep using the current
             token. Must be a whole number greater than 0 and less than 880. When omitted, the
@@ -79,19 +89,21 @@ class ElastiCacheIntegrationsClientConfiguration:
     iam_token_refresh_delay: int | None = None
 
     def __post_init__(self) -> None:
-        if type(self.cache_request_timeout) is not int or self.cache_request_timeout <= 0:
-            raise ElastiCacheIntegrationsConfigError(
-                "cache_request_timeout must be a positive whole number of milliseconds"
-            )
-        if type(self.connection_timeout) is not int or self.connection_timeout <= 0:
-            raise ElastiCacheIntegrationsConfigError(
-                "connection_timeout must be a positive whole number of milliseconds"
-            )
+        for name in ("cache_request_timeout", "connection_timeout"):
+            value = getattr(self, name)
+            if type(value) is not int or not 0 < value <= MAX_TIMEOUT_MS:
+                raise ElastiCacheIntegrationsConfigError(
+                    f"{name} must be a positive whole number of milliseconds, "
+                    f"at most {MAX_TIMEOUT_MS}"
+                )
         if self.fallback_duration is not None and (
-            isinstance(self.fallback_duration, bool) or not isinstance(self.fallback_duration, int)
+            isinstance(self.fallback_duration, bool)
+            or not isinstance(self.fallback_duration, int)
+            or self.fallback_duration > MAX_DURATION_SECONDS
         ):
             raise ElastiCacheIntegrationsConfigError(
-                "fallback_duration must be a whole number of seconds or None"
+                "fallback_duration must be a whole number of seconds, at most "
+                f"{MAX_DURATION_SECONDS}, or None"
             )
         if self.cache_policy_overrides is not None and not isinstance(
             self.cache_policy_overrides, dict
@@ -99,9 +111,13 @@ class ElastiCacheIntegrationsClientConfiguration:
             raise ElastiCacheIntegrationsConfigError(
                 "cache_policy_overrides must be a dict or None"
             )
-        if type(self.cache_policy_timeout) is not int or self.cache_policy_timeout <= 0:
+        if (
+            type(self.cache_policy_timeout) is not int
+            or not 0 < self.cache_policy_timeout <= MAX_DURATION_SECONDS
+        ):
             raise ElastiCacheIntegrationsConfigError(
-                "cache_policy_timeout must be a positive whole number of seconds"
+                "cache_policy_timeout must be a positive whole number of seconds, at most "
+                f"{MAX_DURATION_SECONDS}"
             )
         if self.iam_token_refresh_delay is not None and (
             type(self.iam_token_refresh_delay) is not int
