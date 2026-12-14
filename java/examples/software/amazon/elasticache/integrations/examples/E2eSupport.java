@@ -24,6 +24,8 @@ import java.util.UUID;
  */
 final class E2eSupport implements AutoCloseable {
 
+    private static final int ORIGIN_SETTLE_TIMEOUT_MS = 5000;
+
     final String cacheHost = requiredEnv("ELASTICACHE_CACHE_HOST");
     final String cachePort = env("ELASTICACHE_CACHE_PORT", "6379");
     final String cacheName = requiredEnv("ELASTICACHE_CACHE_NAME");
@@ -71,7 +73,12 @@ final class E2eSupport implements AutoCloseable {
     void seed() throws InterruptedException {
         origin.putItem(PutItemRequest.builder().tableName(tableName).item(item).build());
         // A normal read right after a write can miss the item, and so can the cache's.
+        long deadline = System.nanoTime() + ORIGIN_SETTLE_TIMEOUT_MS * 1_000_000L;
         while (origin.getItem(getRequest()).item().isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("DynamoDB did not return " + key.get("id").s()
+                        + " within " + ORIGIN_SETTLE_TIMEOUT_MS + " ms of the write");
+            }
             Thread.sleep(10);
         }
     }
@@ -82,7 +89,12 @@ final class E2eSupport implements AutoCloseable {
      */
     void deleteFromOrigin() throws InterruptedException {
         origin.deleteItem(DeleteItemRequest.builder().tableName(tableName).key(key).build());
+        long deadline = System.nanoTime() + ORIGIN_SETTLE_TIMEOUT_MS * 1_000_000L;
         while (!origin.getItem(getRequest()).item().isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("DynamoDB did not stop returning " + key.get("id").s()
+                        + " within " + ORIGIN_SETTLE_TIMEOUT_MS + " ms of the write");
+            }
             Thread.sleep(10);
         }
     }
