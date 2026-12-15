@@ -10,6 +10,7 @@
 - `Amazon.ElastiCache.Integrations.sln` contains the library and test projects.
 - `src/Amazon.ElastiCache.Integrations/` contains the SDK integration and cache runtime.
 - `test/Amazon.ElastiCache.Integrations.Tests/` contains hermetic SDK and cache tests. The `Category=alignment` tests read the shared protocol and SDK request fixtures.
+- `LiveDynamoDbTests.cs` covers the real cache and DynamoDB. These tests require `ELASTICACHE_RUN_LIVE_TESTS=1` and are tagged `Category=live`.
 
 ## Validation
 

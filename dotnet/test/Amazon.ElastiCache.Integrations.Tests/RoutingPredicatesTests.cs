@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Diagnostics.Tracing;
 using System.Text;
 using System.Text.Json;
 
@@ -72,7 +73,20 @@ public sealed class RoutingPredicatesTests
             }
             """);
 
-        Assert.Equal(expected, new RoutingPredicates().Matches(config, Request("GetItem", """{"TableName":"Users"}""")));
+        using var listener = new CacheEventListener(4);
+        var predicates = new RoutingPredicates();
+        var request = Request("GetItem", """{"TableName":"Users"}""");
+        Assert.Equal(expected, predicates.Matches(config, request));
+        Assert.Equal(expected, predicates.Matches(config, request));
+        var warned = new List<string>();
+        while (listener.Events.Reader.TryRead(out var diagnostic))
+        {
+            Assert.Equal(nameof(CacheEventSource.ReservedPredicateVariable), diagnostic.EventName);
+            Assert.Equal(EventLevel.Warning, diagnostic.Level);
+            warned.Add(Assert.IsType<string>(Assert.Single(diagnostic.Payload!)));
+        }
+
+        Assert.Equal(new[] { "body", "headers", "method", "operation", "service", "url" }, warned.Order(StringComparer.Ordinal));
     }
 
     [Theory]

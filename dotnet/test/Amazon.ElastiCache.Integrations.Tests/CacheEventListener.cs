@@ -14,7 +14,7 @@ internal sealed class CacheEventListener(int eventId) : EventListener
     {
         if (eventSource.Name == "Amazon-ElastiCache-Integrations")
         {
-            EnableEvents(eventSource, EventLevel.Error);
+            EnableEvents(eventSource, EventLevel.Warning);
         }
     }
 

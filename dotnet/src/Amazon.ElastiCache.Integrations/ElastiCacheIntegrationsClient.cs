@@ -22,19 +22,29 @@ public static class ElastiCacheIntegrationsClient
     {
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(config);
-        ElastiCacheIntegrationsHandle.EnsureFactoryAvailable(config);
 
-        var predicates = new RoutingPredicates();
-        var cache = await ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken, predicates.Validate)
-            .ConfigureAwait(false);
+        var installation = ElastiCacheIntegrationsHandle.ReserveInstallation(config);
         try
         {
-            return CreateDynamoDBClient(credentials, config, new DynamoDbCacheInterceptor(cache, predicates), originHandler);
+            ElastiCacheIntegrationsHandle.EnsureFactoryAvailable(config);
+            var predicates = new RoutingPredicates();
+            var cache = await ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken, predicates.Validate)
+                .ConfigureAwait(false);
+            try
+            {
+                var handle = new ElastiCacheIntegrationsHandle(new DynamoDbCacheInterceptor(cache, predicates), originHandler);
+                handle.AttachReserved(config);
+                return CreateOwnedClient(credentials, config, handle);
+            }
+            catch
+            {
+                await cache.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
-        catch
+        finally
         {
-            await cache.DisposeAsync().ConfigureAwait(false);
-            throw;
+            installation.Release();
         }
     }
 
@@ -79,7 +89,12 @@ public static class ElastiCacheIntegrationsClient
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(interceptor);
 
-        var handle = Install(config, interceptor, originHandler);
+        return CreateOwnedClient(credentials, config, Install(config, interceptor, originHandler));
+    }
+
+    private static ElastiCacheIntegrationsDynamoDBClient CreateOwnedClient(
+        AWSCredentials credentials, AmazonDynamoDBConfig config, ElastiCacheIntegrationsHandle handle)
+    {
         try
         {
             return new ElastiCacheIntegrationsDynamoDBClient(credentials, config, handle);
