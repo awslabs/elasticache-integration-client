@@ -175,6 +175,8 @@ The client confirms its cache policy with the cache periodically. If those confi
 
 ## Errors
 
+When the cache request timer expires, the client gives Node.js one turn to read any waiting socket data before reporting a timeout. This lets it use replies that arrived while synchronous application work blocked the event loop.
+
 Retries work as they do without the cache: your SDK retry settings decide whether, and how many times, a request is retried. A request that times out or fails because the cache could not complete it can be retried, for any operation. As without the cache, a retried write may be applied twice if the first attempt reached DynamoDB.
 
 Your application handles these failures as it does without the cache: once the SDK's retries run out, `client.send()` rejects with the same error. That includes the cache being unreachable when requests may not go to DynamoDB (see [`fallbackDuration`](#configuration)).
