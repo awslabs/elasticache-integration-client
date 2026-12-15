@@ -1,17 +1,184 @@
-# ElastiCache Integrations for .NET
+# ElastiCache integration client for .NET
 
-This preview library routes eligible DynamoDB requests from the AWS SDK for .NET v4 through ElastiCache Integrations.
+ElastiCache Integrations provides a caching layer for AWS SDK for .NET v4 DynamoDB requests. It connects your DynamoDB client to an ElastiCache Serverless cache, sends supported requests through the cache, and serves cacheable responses. The .NET client is in preview.
 
 ## Requirements
 
 - .NET 8 SDK to build the examples. The library targets `net8.0` and CI exercises it on .NET 8 and .NET 10.
 - AWS SDK for .NET v4. The preview package requires `AWSSDK.DynamoDBv2` 4.0.107.3 or later and `AWSSDK.Core` 4.0.102.11 or later. NuGet restores both as dependencies.
 
-## Prerequisites and IAM
+## Installation
 
-- Use an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled. Run the app from a network that can reach the cache's TLS endpoint and the DynamoDB endpoint. [Set up DynamoDB caching](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ddb-caching-getting-started.html)
-- Use an IAM-enabled ElastiCache user in the user group associated with the cache. The client defaults to `default.iam-user`. For a different user, set `UserId` to that ElastiCache user ID. [ElastiCache IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
-- Make AWS credentials available to the SDK's default credential chain, for example through a configured AWS profile or the workload's IAM role. The same credential provider signs requests to both the cache and DynamoDB. [AWS SDK for .NET v4 credential resolution](https://docs.aws.amazon.com/sdk-for-net/v4/developer-guide/creds-assign.html)
+Use the directory containing the validated `Amazon.ElastiCache.Integrations.0.0.1-preview.nupkg` as a local NuGet feed. To build a candidate from this checkout, run the package validation and pack the library from the `dotnet/` directory.
+
+```sh
+python3 test/verify_package.py
+dotnet pack src/Amazon.ElastiCache.Integrations -c Release -o /absolute/path/to/package-feed
+```
+
+From a separate directory, create a clean console project and restore the exact candidate version. The local feed supplies the preview and NuGet.org supplies its dependencies.
+
+```sh
+dotnet new console -n CacheExample -f net8.0 --no-restore
+cd CacheExample
+dotnet add package Amazon.ElastiCache.Integrations --version '[0.0.1-preview]' --no-restore
+dotnet restore --source /absolute/path/to/package-feed --source https://api.nuget.org/v3/index.json
+```
+
+## Basic Example
+
+Use a DynamoDB table named `Users` in `us-east-1` with a string partition key named `id` and no sort key. Add an item with `id` set to `42`, or adjust the request to match an existing item. Each example is a complete `Program.cs` for the console project above. See [Authentication](#authentication) for AWS credentials and permissions.
+
+### Before
+
+Create a standard DynamoDB client.
+
+```csharp
+using Amazon;
+using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
+using Amazon.Runtime.Credentials;
+
+var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
+var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
+
+using var dynamodb = new AmazonDynamoDBClient(credentials, config);
+
+var response = await dynamodb.GetItemAsync(new GetItemRequest
+{
+    TableName = "Users",
+    Key = new Dictionary<string, AttributeValue> { ["id"] = new() { S = "42" } },
+});
+Console.WriteLine(response.Item is { Count: > 0 } item ? item["id"].S : "Item not found.");
+```
+
+### After
+
+Create the client with `CreateDynamoDBClientAsync` and supply the cache options. Use an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled and a policy that permits `GetItem` for the table. Run the app from a network that can reach the cache’s TLS endpoint and DynamoDB. [Set up DynamoDB caching](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ddb-caching-getting-started.html)
+
+```csharp
+using Amazon;
+using Amazon.DynamoDBv2;
+using Amazon.DynamoDBv2.Model;
+using Amazon.ElastiCache.Integrations;
+using Amazon.Runtime.Credentials;
+
+var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
+var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
+
+var cacheOptions = new ElastiCacheIntegrationsClientOptions
+{
+    Endpoint = "my-cache-abc123.serverless.use1.cache.amazonaws.com:6379",
+    CacheName = "my-cache",
+    Region = "us-east-1",
+};
+
+await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+    credentials, config, cacheOptions);
+
+var response = await dynamodb.GetItemAsync(new GetItemRequest
+{
+    TableName = "Users",
+    Key = new Dictionary<string, AttributeValue> { ["id"] = new() { S = "42" } },
+});
+Console.WriteLine(response.Item is { Count: > 0 } item ? item["id"].S : "Item not found.");
+```
+
+Replace the example endpoint and cache name with your own. Keep `Region` and `RegionEndpoint` set to the Region of the cache and table.
+
+Run either example with `dotnet run --no-restore`. It prints `42` when the item exists.
+
+## How it works
+
+- **You choose what is cached.** The cache policy determines which tables and operations use the cache. Other requests go directly to DynamoDB. See [Request routing](#request-routing).
+- **The client reconnects in the background.** If the cache connection is lost, eligible requests can go to DynamoDB according to the configured fallback window. See [Reconnection and fallback](#reconnection-and-fallback).
+- **Closing the client also disconnects the cache.** Reuse the client for subsequent requests and dispose it when the application no longer needs it.
+
+## Configuration
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `Endpoint` | required | Cache endpoint as `host:port`. |
+| `CacheName` | required | ElastiCache resource name used for IAM signing. |
+| `Region` | required | AWS Region of the cache. Set the DynamoDB client's Region in `AmazonDynamoDBConfig`. |
+| `UserId` | `default.iam-user` | IAM-enabled ElastiCache user ID. See [Authentication](#authentication). |
+| `CaCertificates` | system trust store | Custom trusted root certificates for cache TLS. These replace the system trust store. |
+| `TlsServerName` | endpoint host | Name used for TLS SNI and certificate verification. |
+| `CachePolicyOverrides` | none | What to cache and for how long. See [Cache policy overrides](#cache-policy-overrides). |
+| `ConnectTimeoutMs` | 5000 | TCP and TLS timeout in milliseconds within a connection attempt. |
+| `CacheRequestTimeoutMs` | 5000 | Time in milliseconds to send a cache request and receive its reply. |
+| `ReauthIntervalSeconds` | 900 | Interval in seconds between successful IAM authentications. |
+| `CachePolicyTimeoutSeconds` | 3600 | Time in seconds to keep using a policy that the cache has stopped confirming. See [Cache policy timeout](#cache-policy-timeout). |
+| `Reconnect.AttemptTimeoutMs` | 5000 | Time in milliseconds for startup, each reconnect attempt, and the shared outage wait. |
+| `Reconnect.FallbackDurationSeconds` | `null` (no limit) | How long in seconds eligible requests can go directly to DynamoDB after the reconnect wait. See [Reconnection and fallback](#reconnection-and-fallback). |
+| `Reconnect.BaseDelayMs` | 100 | Initial reconnect backoff delay in milliseconds. |
+| `Reconnect.MaxDelayMs` | 3200 | Maximum reconnect backoff delay in milliseconds before jitter. |
+| `Reconnect.Jitter` | 0.2 | Fraction of each delay used for random jitter. |
+
+### Cache policy overrides
+
+Set these properties on `ElastiCacheIntegrationsOverrides` and pass it as `CachePolicyOverrides`. Unset properties use server defaults.
+
+| Key | .NET property | Meaning |
+| --- | --- | --- |
+| `cached_tables` | `CachedTables` | Tables to cache. Empty or absent means all tables. |
+| `cached_operations` | `CachedOperations` | Operations to cache, such as `GetItem` and `Query`. Empty or absent means all operations. |
+| `item_ttl` | `ItemTtl` | Lifetime of a cached item in seconds. |
+| `item_negative_ttl` | `ItemNegativeTtl` | Lifetime in seconds of a cached response for a missing item. `0` disables negative caching. |
+| `query_ttl` | `QueryTtl` | Lifetime of a cached Query page in seconds. |
+| `scan_ttl` | `ScanTtl` | Lifetime of a cached Scan page in seconds. |
+| `item_write_behavior` | `ItemWriteBehavior` | How a write updates cached items. Values are `InvalidateOnly`, `UpdateCached`, and `UpdateCachedAndStoreFullItem`. |
+| `table_overrides` | `TableOverrides` | Per-table TTLs and write behavior, keyed by table name. Use `CachedTables` to set the table allowlist. |
+
+## Request routing
+
+The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+
+Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
+
+## Cache policy timeout
+
+The client periodically confirms its policy with the cache. A successful refresh renews the policy, including when the cache replies that there is no update. If a refresh fails, the client uses the last confirmed policy. When a refresh fails after `CachePolicyTimeoutSeconds` without confirmation, the client drops the connection and reconnects to obtain a fresh policy. Requests during that outage follow [Reconnection and fallback](#reconnection-and-fallback).
+
+## Reconnection and fallback
+
+**When the connection is lost.** The client starts reconnecting in the background. Each attempt opens a new TLS connection, authenticates with a fresh IAM token, and fetches the current cache policy. Attempts back off and continue until one succeeds or the client closes.
+
+**Requests during an outage.** The client uses the last confirmed policy to identify requests that can go straight to DynamoDB. Requests eligible for caching wait up to `Reconnect.AttemptTimeoutMs` from the time the connection dropped. A request that arrives later waits only for the remaining time. If the connection returns in time, the client checks the new policy before sending.
+
+**After the wait.** If the connection is still down, `Reconnect.FallbackDurationSeconds` controls how long eligible requests go directly to DynamoDB. The default `null` and negative values allow fallback for the rest of the outage. A positive value allows that many seconds from the end of the wait. `0` disables fallback for cache failures. When fallback is unavailable, the SDK receives `ElastiCacheIntegrationsCacheUnavailableException` and can retry it. A write sent directly to DynamoDB during fallback can leave cached data stale until its TTL expires.
+
+**A request already sent when the connection drops.** The SDK receives a retryable transport error. SDK retry settings decide whether to send the request again. A retried write may be applied twice if the first attempt reached DynamoDB. The SDK also receives a retryable transport error for a cache request timeout after sending, connection loss while waiting for capacity, or an `ORIGIN_ERROR` or `INTERNAL_ERROR` reply on a healthy connection.
+
+**At startup.** `CreateDynamoDBClientAsync` connects to the cache, authenticates, and loads its policy before returning. It retries connection failures within `Reconnect.AttemptTimeoutMs` and throws `ElastiCacheIntegrationsConnectionException` if it runs out of time. An IAM rejection raises `ElastiCacheIntegrationsAuthException`. A cache policy overrides rejection raises `ElastiCacheIntegrationsOverridesRejectedException`.
+
+## Errors
+
+If the cache has no free slot, a request can wait for capacity while reserving a quarter of `CacheRequestTimeoutMs` for the reply. If it runs out of time before it can send, it goes directly to DynamoDB unless `Reconnect.FallbackDurationSeconds` is `0`. An `AUTH_ERROR` reply to a DynamoDB request starts reconnection. That rejected request can go directly to DynamoDB immediately if the fallback policy permits it.
+
+To continue with a plain DynamoDB client after an ElastiCache startup error, replace the client creation in the [After example](#after) with the following. The base exception covers connection failures, IAM rejections, and overrides rejections.
+
+```csharp
+using var dynamodb = await CreateClientAsync();
+
+async Task<AmazonDynamoDBClient> CreateClientAsync()
+{
+    try
+    {
+        return await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+            credentials, config, cacheOptions);
+    }
+    catch (ElastiCacheIntegrationsException)
+    {
+        Console.Error.WriteLine("Could not initialize ElastiCache. Using DynamoDB directly.");
+        return new AmazonDynamoDBClient(credentials, config);
+    }
+}
+```
+
+## Authentication
+
+Make AWS credentials available to the SDK’s default credential chain, for example through a configured AWS profile or the workload’s IAM role. The client uses the supplied credential provider for DynamoDB requests and to sign IAM tokens for the cache. Use an IAM-enabled ElastiCache user from the group associated with the cache. The client defaults to `default.iam-user`. Set `UserId` if you use a different ElastiCache user. [AWS SDK credential resolution](https://docs.aws.amazon.com/sdk-for-net/v4/developer-guide/creds-assign.html) · [ElastiCache IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
 
 Grant the application's IAM identity `elasticache:Connect` on both the cache and the ElastiCache user. Also grant the DynamoDB permissions for the operations the app calls, including direct requests during fallback. The following policy covers the example. Replace the Region, account ID, and resource names with yours.
 
@@ -30,167 +197,17 @@ Grant the application's IAM identity `elasticache:Connect` on both the cache and
     {
       "Effect": "Allow",
       "Action": "dynamodb:GetItem",
-      "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/ExampleItems"
+      "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/Users"
     }
   ]
 }
 ```
 
-## Install the preview package
+The client verifies the cache’s TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected or the credential provider fails, the client retries with backoff on the open connection.
 
-Use the directory containing the validated `Amazon.ElastiCache.Integrations.0.0.1-preview.nupkg` as a local NuGet feed. To build a candidate from this checkout, run the package validation and pack the library from the `dotnet/` directory.
+## Logging
 
-```sh
-python3 test/verify_package.py
-dotnet pack src/Amazon.ElastiCache.Integrations -c Release -o /absolute/path/to/package-feed
-```
-
-From a separate directory, create a clean console project and restore the exact candidate version. The local feed supplies the preview and NuGet.org supplies its dependencies.
-
-```sh
-dotnet new console -n CacheExample -f net8.0 --no-restore
-cd CacheExample
-dotnet add package Amazon.ElastiCache.Integrations --version '[0.0.1-preview]' --no-restore
-dotnet restore --source /absolute/path/to/package-feed --source https://api.nuget.org/v3/index.json
-```
-
-## Basic example
-
-Use a table named `ExampleItems` with a string partition key named `Id` and no sort key. Add an item with `Id` set to `example-1`, or change the request to match an existing table and key. Set `AWS_REGION` to the table's Region. Each example is a complete `Program.cs` for the console project above.
-
-### Before
-
-Create a standard DynamoDB client.
-
-```csharp
-using Amazon;
-using Amazon.DynamoDBv2;
-using Amazon.DynamoDBv2.Model;
-using Amazon.Runtime.Credentials;
-
-var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
-var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
-var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
-
-using var dynamodb = new AmazonDynamoDBClient(credentials, config);
-
-var response = await dynamodb.GetItemAsync(new GetItemRequest
-{
-    TableName = "ExampleItems",
-    Key = new Dictionary<string, AttributeValue> { ["Id"] = new() { S = "example-1" } },
-});
-Console.WriteLine(response.Item is { Count: > 0 } item ? item["Id"].S : "Item not found.");
-```
-
-### After
-
-Create the client with `CreateDynamoDBClientAsync` and supply the cache options. The `GetItemAsync` call is the same. To route that call through the cache, use a cache policy that permits `GetItem` for the table.
-
-```csharp
-using Amazon;
-using Amazon.DynamoDBv2;
-using Amazon.DynamoDBv2.Model;
-using Amazon.ElastiCache.Integrations;
-using Amazon.Runtime.Credentials;
-
-var region = Environment.GetEnvironmentVariable("AWS_REGION") ?? "us-east-1";
-var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
-var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.GetBySystemName(region) };
-
-var cacheOptions = new ElastiCacheIntegrationsClientOptions
-{
-    Endpoint = Environment.GetEnvironmentVariable("CACHE_ENDPOINT")
-        ?? throw new InvalidOperationException("Set CACHE_ENDPOINT to the cache host:port."),
-    CacheName = Environment.GetEnvironmentVariable("CACHE_NAME")
-        ?? throw new InvalidOperationException("Set CACHE_NAME to the ElastiCache cache name."),
-    Region = region,
-};
-
-await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
-    credentials, config, cacheOptions);
-
-var response = await dynamodb.GetItemAsync(new GetItemRequest
-{
-    TableName = "ExampleItems",
-    Key = new Dictionary<string, AttributeValue> { ["Id"] = new() { S = "example-1" } },
-});
-Console.WriteLine(response.Item is { Count: > 0 } item ? item["Id"].S : "Item not found.");
-```
-
-For the cache-enabled example, substitute your cache endpoint and name. Use the same Region for the table and cache.
-
-```sh
-export CACHE_ENDPOINT=my-cache-abc123.serverless.use1.cache.amazonaws.com:6379
-export CACHE_NAME=my-cache
-```
-
-Run either example with `dotnet run --no-restore`. It prints `example-1` when the item exists. Reuse the client for subsequent requests. Disposing the cache-enabled client closes the cache session.
-
-## Configuration
-
-| Setting | Purpose and default |
-| --- | --- |
-| `Endpoint` | Required cache endpoint as `host:port`. |
-| `CacheName` | Required ElastiCache resource name used for IAM signing. |
-| `Region` | Required AWS Region for the cache and IAM signing. Set the DynamoDB client's Region separately in `AmazonDynamoDBConfig`. |
-| `UserId` | IAM-enabled ElastiCache user ID. Defaults to `default.iam-user`. |
-| `CachePolicyOverrides` | Optional allowlists (`CachedTables` and `CachedOperations`), TTLs, write behavior, and per-table overrides. Unset fields use the server defaults. |
-| `ConnectTimeoutMs` | TCP and TLS timeout within a connection attempt. Defaults to 5,000 ms. |
-| `CacheRequestTimeoutMs` | Time to send a cache request and receive its reply. Defaults to 5,000 ms. |
-| `ReauthIntervalSeconds` | Interval between successful IAM authentications. Defaults to 900 s. |
-| `CachePolicyTimeoutSeconds` | How long the client uses config that the cache has stopped confirming. Defaults to 3,600 s. |
-| `Reconnect.AttemptTimeoutMs` | Startup and per-attempt reconnect deadline, and maximum wait for eligible requests measured from connection loss. Defaults to 5,000 ms. |
-| `Reconnect.FallbackDurationSeconds` | Controls [fallback after a cache failure](#reconnection-and-fallback). Defaults to `null`. |
-
-TLS is required and the client verifies the endpoint hostname and certificate using the system trust store. For a custom trust setup, `CaCertificates` replaces the system trust store and `TlsServerName` sets the name used for certificate verification and SNI.
-
-## Request routing
-
-The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
-
-Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
-
-## Reconnection and fallback
-
-The factory must finish connecting to the cache, authenticating, and loading its policy before it returns a client. Startup errors reach the caller, including `ElastiCacheIntegrationsAuthException` when the cache rejects IAM authentication. Fallback applies after successful startup.
-
-After a disconnect, the client reconnects in the background. It uses the last confirmed policy to identify requests that can go straight to DynamoDB. Eligible requests wait only for the time remaining in `Reconnect.AttemptTimeoutMs`, measured from the disconnect. If the cache reconnects in time, the client checks its current policy before sending.
-
-Once that wait expires, `Reconnect.FallbackDurationSeconds` controls whether eligible requests go directly to DynamoDB.
-
-| Value | Behavior during the outage |
-| --- | --- |
-| `null` (default) or negative | Allow fallback for the rest of the outage. |
-| Positive | Allow fallback for that many seconds after the reconnect deadline. |
-| `0` | Disable fallback for cache failures. |
-
-If fallback is disabled or the window has expired, a request that times out waiting for reconnect fails with `ElastiCacheIntegrationsCacheUnavailableException`. A write sent directly to DynamoDB during fallback can leave cached data stale until its TTL expires.
-
-- If cache capacity is exhausted, eligible requests wait for a slot while reserving a quarter of `CacheRequestTimeoutMs` for the reply. If a request runs out of time before it can send, it goes directly to DynamoDB unless `FallbackDurationSeconds` is `0`.
-- An `AUTH_ERROR` reply to a DynamoDB request starts reconnection and allows that rejected request to go directly to DynamoDB immediately if the fallback policy permits it.
-- A cache request timeout after sending, connection loss while waiting for capacity or a reply, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection reaches the AWS SDK as a retryable transport error. The SDK owns any retry. A retried write may be applied twice if the first attempt reached DynamoDB.
-
-## Errors
-
-To continue with a plain DynamoDB client if the cache connection fails during startup, replace the client creation in the [After example](#after) with the following. This example catches `ElastiCacheIntegrationsConnectionException` and leaves other startup errors for the caller to handle. Calls to DynamoDB go through the client returned by `CreateClientAsync`.
-
-```csharp
-using var dynamodb = await CreateClientAsync();
-
-async Task<AmazonDynamoDBClient> CreateClientAsync()
-{
-    try
-    {
-        return await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
-            credentials, config, cacheOptions);
-    }
-    catch (ElastiCacheIntegrationsConnectionException)
-    {
-        Console.Error.WriteLine("Could not connect to ElastiCache. Using DynamoDB directly.");
-        return new AmazonDynamoDBClient(credentials, config);
-    }
-}
-```
+The client emits error events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
 
 ## Cache runtime
 
@@ -204,9 +221,7 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 
 `SendAsync` accepts an `ElastiCacheIntegrationsRequest` containing the HTTP method, URL, headers, body, service and operation. The runtime drops origin signing headers and returns the HTTP status, headers and body from either an in-band reply or a deferred RESP3 reply. The caller owns routing decisions and can use the existing SDK interception seam to integrate its own policy.
 
-`Reconnect.AttemptTimeoutMs` sets one deadline for startup, including IAM token generation, `HELLO 3 AUTH`, initial `aws.config`, retries of connection failures, and backoff. During an outage, standalone `SendAsync` calls wait until the shared deadline measured from connection loss and then fail while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect gets a fresh deadline for each attempt and keeps trying with exponential backoff, capped before applying jitter. Within a connection attempt, `ConnectTimeoutMs` also bounds TCP and TLS. Once connected, `CacheRequestTimeoutMs` bounds cache requests, reauthentication, and config refresh.
-
-Config refresh and reauthentication run on independent jittered schedules for the lifetime of the session. Each tick uses the current connection when one is available. A successful refresh, including a null reply, renews the config's freshness. A failed refresh keeps using the last confirmed config until the staleness window expires. Each `CONFIG_INVALID` refresh emits the `ConfigRefreshRejected` error event from the `Amazon-ElastiCache-Integrations` .NET `EventSource`. An unevaluable CEL predicate emits `RefreshConfigUnevaluable` during refresh or `ReconnectConfigUnevaluable` during reconnect. Rejected reauthentication or a credential provider failure retries with backoff on the live connection.
+`Reconnect.AttemptTimeoutMs` sets one deadline for startup, including IAM token generation, `HELLO 3 AUTH`, initial `aws.config`, retries of connection failures, and backoff. During an outage, standalone `SendAsync` calls wait until the shared deadline measured from connection loss and then fail while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect gets a fresh deadline for each attempt and keeps trying with exponential backoff, capped before applying jitter. Within a connection attempt, `ConnectTimeoutMs` also bounds TCP and TLS. Once connected, `CacheRequestTimeoutMs` bounds cache requests, reauthentication, and config refresh. Both refresh and reauthentication run on independent jittered schedules for the life of the session.
 
 The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Standalone `SendAsync` calls above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
 
