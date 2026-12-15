@@ -6,15 +6,25 @@
  *
  * Each session has its own connection, reconnect loop, config refresh and re-AUTH. A pool does not
  * help in Node.js, because one event loop thread runs every connection.
- * It lowers throughput and does not shorten the wait behind a large reply. Requests are assigned
- * in turn, not by load.
+ * It lowers throughput and does not shorten the wait behind a large reply. A request takes the less
+ * busy of two sessions picked at random.
  */
 import type { ElastiCacheIntegrationsSession } from "./session.js";
+
+/** The session to send to: healthy over down, then fewer requests in flight, then `a`. */
+function lessLoaded(
+  a: ElastiCacheIntegrationsSession,
+  b: ElastiCacheIntegrationsSession,
+): ElastiCacheIntegrationsSession {
+  if (a.isConnectionHealthy !== b.isConnectionHealthy) {
+    return a.isConnectionHealthy ? a : b;
+  }
+  return b.inFlight < a.inFlight ? b : a;
+}
 
 /** Sessions that requests are spread across, with one owner for what they share. */
 export class ElastiCacheIntegrationsSessionPool {
   private readonly sessions: readonly ElastiCacheIntegrationsSession[];
-  private cursor = 0;
   private closeCallbackRun = false;
 
   /**
@@ -51,26 +61,24 @@ export class ElastiCacheIntegrationsSessionPool {
   }
 
   /**
-   * Pick the session for one request: the next in turn whose connection is healthy.
+   * Pick the session for one request: the less busy of two picked at random.
    *
-   * When none is healthy, pick the next in turn anyway. That session applies its own reconnect
-   * wait and fallback window.
+   * A session with a healthy connection beats one without, then the one with fewer requests in
+   * flight wins. This takes constant time whatever the pool size. When the winner is down or has
+   * no free capacity, look at every session and take the best one. When none is healthy, keep the
+   * winner, so requests spread across sessions and each applies its own reconnect wait and
+   * fallback window.
    */
   next(): ElastiCacheIntegrationsSession {
     const size = this.sessions.length;
-    const start = this.cursor % size;
-    for (let offset = 0; offset < size; offset++) {
-      const index = (start + offset) % size;
-      const candidate = this.sessions[index]!;
-      if (candidate.isConnectionHealthy) {
-        // Continue after the session picked, so the one after a down session does not get its
-        // turn too.
-        this.cursor = (index + 1) % size;
-        return candidate;
-      }
-    }
-    this.cursor = (start + 1) % size;
-    return this.sessions[start]!;
+    if (size === 1) return this.sessions[0]!;
+    const first = Math.floor(Math.random() * size);
+    let second = Math.floor(Math.random() * (size - 1));
+    if (second >= first) second += 1;
+    const winner = lessLoaded(this.sessions[first]!, this.sessions[second]!);
+    if (winner.isConnectionHealthy && !winner.isSaturated) return winner;
+    const best = this.sessions.reduce(lessLoaded);
+    return best.isConnectionHealthy ? best : winner;
   }
 
   /** Whether any session is still open. */

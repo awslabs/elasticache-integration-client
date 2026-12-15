@@ -189,6 +189,17 @@ describe("ElastiCacheIntegrationsSession", () => {
     expect(session.isOpen).toBe(false);
   });
 
+  it("reports the load of its connection", async () => {
+    const connector = fakeConnector({ inFlight: 4, isSaturated: true } as never);
+    const session = new ElastiCacheIntegrationsSession(connector);
+    expect([session.inFlight, session.isSaturated]).toEqual([0, false]);
+
+    await session.open();
+
+    expect([session.inFlight, session.isSaturated]).toEqual([4, true]);
+    await session.close();
+  });
+
   it("opens in lifecycle order and stores the resolved config", async () => {
     const connector = fakeConnector();
     const session = new ElastiCacheIntegrationsSession(connector, { item_ttl: 300 });

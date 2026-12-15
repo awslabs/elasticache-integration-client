@@ -176,12 +176,25 @@ interface CapacityWaiter {
 
 /** Keep the on-wire pending set bounded while queueing callers outside FIFO correlation. */
 class AdmissionLimiter {
+  private readonly capacity: number;
   private available: number;
   private readonly waiters: CapacityWaiter[] = [];
+  private waiting = 0;
   private closed = false;
 
   constructor(capacity: number) {
-    this.available = validatePositiveInteger(capacity, "maxPending");
+    this.capacity = validatePositiveInteger(capacity, "maxPending");
+    this.available = this.capacity;
+  }
+
+  /** Requests holding a slot plus requests waiting for one. */
+  get inFlight(): number {
+    return this.capacity - this.available + this.waiting;
+  }
+
+  /** Whether every slot is taken, so the next request would have to wait. */
+  get isSaturated(): boolean {
+    return this.available === 0;
   }
 
   tryAcquire(): (() => void) | undefined {
@@ -202,6 +215,7 @@ class AdmissionLimiter {
         active: true,
         timer: setTimeout(() => {
           waiter.active = false;
+          this.waiting -= 1;
           reject(
             new ElastiCacheIntegrationsRequestNotSent(
               `request timed out waiting for connection capacity after ${timeoutMs}ms`,
@@ -212,6 +226,7 @@ class AdmissionLimiter {
         reject,
       };
       this.waiters.push(waiter);
+      this.waiting += 1;
     });
   }
 
@@ -221,6 +236,7 @@ class AdmissionLimiter {
     for (const waiter of this.waiters.splice(0)) {
       if (!waiter.active) continue;
       waiter.active = false;
+      this.waiting -= 1;
       clearTimeout(waiter.timer);
       waiter.reject(error);
     }
@@ -236,6 +252,7 @@ class AdmissionLimiter {
         const waiter = this.waiters.shift()!;
         if (!waiter.active) continue;
         waiter.active = false;
+        this.waiting -= 1;
         clearTimeout(waiter.timer);
         waiter.resolve(this.releaseHandle());
         return;
@@ -736,6 +753,16 @@ export class ElastiCacheIntegrationsConnector {
   /** Whether this connector currently has a usable socket. */
   get isReady(): boolean {
     return this.socket !== undefined && !this.dead && !this.closed;
+  }
+
+  /** Requests sent on this connection plus requests waiting for capacity on it. */
+  get inFlight(): number {
+    return this.admission.inFlight;
+  }
+
+  /** Whether this connection has no free capacity for another request. */
+  get isSaturated(): boolean {
+    return this.admission.isSaturated;
   }
 
   private send(command: string, ...args: Buffer[]): SentRequest {

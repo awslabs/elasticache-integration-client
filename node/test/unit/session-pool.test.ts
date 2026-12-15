@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ElastiCacheIntegrationsSessionPool } from "../../src/session-pool.js";
 import type { ElastiCacheIntegrationsSession } from "../../src/session.js";
@@ -15,10 +15,19 @@ function fakeSession(overrides: Record<string, unknown> = {}): FakeSession {
   return {
     isOpen: true,
     isConnectionHealthy: true,
+    inFlight: 0,
+    isSaturated: false,
     open: vi.fn(async () => undefined),
     destroy: vi.fn(),
     ...overrides,
   } as unknown as FakeSession;
+}
+
+/** Make the next `pool.next()` compare the sessions at these two positions. */
+function compare(first: number, second: number, size: number): void {
+  vi.spyOn(Math, "random")
+    .mockReturnValueOnce((first + 0.5) / size)
+    .mockReturnValueOnce(((second < first ? second : second - 1) + 0.5) / (size - 1));
 }
 
 function deferred<T = void>() {
@@ -32,56 +41,112 @@ function deferred<T = void>() {
 }
 
 describe("ElastiCacheIntegrationsSessionPool", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("rejects an empty session list", () => {
     expect(() => new ElastiCacheIntegrationsSessionPool([])).toThrow(/at least one session/);
   });
 
-  it("spreads requests across every session", () => {
-    const sessions = [fakeSession(), fakeSession(), fakeSession()];
+  it("reaches every session when load is equal", () => {
+    const sessions = [fakeSession(), fakeSession(), fakeSession(), fakeSession()];
     const pool = new ElastiCacheIntegrationsSessionPool(sessions);
 
-    const picked = Array.from({ length: 6 }, () => pool.next());
+    const picked = new Set(Array.from({ length: 400 }, () => pool.next()));
 
-    expect(picked).toEqual([...sessions, ...sessions]);
+    expect(picked).toEqual(new Set(sessions));
   });
 
-  it("skips an unhealthy session while another is healthy", () => {
-    const sessions = [fakeSession({ isConnectionHealthy: false }), fakeSession()];
+  it("picks the session with fewer requests in flight", () => {
+    const sessions = [fakeSession({ inFlight: 5 }), fakeSession(), fakeSession()];
     const pool = new ElastiCacheIntegrationsSessionPool(sessions);
 
-    expect(Array.from({ length: 4 }, () => pool.next())).toEqual([
-      sessions[1],
-      sessions[1],
-      sessions[1],
-      sessions[1],
-    ]);
+    compare(0, 1, sessions.length);
+    expect(pool.next()).toBe(sessions[1]);
+    compare(1, 0, sessions.length);
+    expect(pool.next()).toBe(sessions[1]);
   });
 
-  it("alternates between healthy sessions when one is down", () => {
+  it("prefers a healthy session to an idle one that is down", () => {
+    const sessions = [
+      fakeSession({ isConnectionHealthy: false }),
+      fakeSession({ inFlight: 9 }),
+      fakeSession(),
+    ];
+    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+    compare(0, 1, sessions.length);
+
+    expect(pool.next()).toBe(sessions[1]);
+  });
+
+  it("never picks a session that is down while another is healthy", () => {
     const sessions = [fakeSession(), fakeSession({ isConnectionHealthy: false }), fakeSession()];
     const pool = new ElastiCacheIntegrationsSessionPool(sessions);
 
-    expect(Array.from({ length: 4 }, () => pool.next())).toEqual([
-      sessions[0],
-      sessions[2],
-      sessions[0],
-      sessions[2],
-    ]);
+    const picked = Array.from({ length: 300 }, () => pool.next());
+
+    expect(picked).not.toContain(sessions[1]);
   });
 
-  it("still routes requests when no session is healthy", () => {
+  it("shares requests evenly between healthy sessions when one is down", () => {
+    const sessions = [fakeSession(), fakeSession({ isConnectionHealthy: false }), fakeSession()];
+    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+    const first = Array.from({ length: 1000 }, () => pool.next()).filter(
+      (session) => session === sessions[0],
+    ).length;
+
+    expect(first).toBeGreaterThan(400);
+    expect(first).toBeLessThan(600);
+  });
+
+  it("picks a healthy session when both compared sessions are down", () => {
     const sessions = [
+      fakeSession({ isConnectionHealthy: false }),
+      fakeSession({ isConnectionHealthy: false }),
+      fakeSession(),
+    ];
+    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+    compare(0, 1, sessions.length);
+
+    expect(pool.next()).toBe(sessions[2]);
+  });
+
+  it("picks a session with capacity when both compared sessions are full", () => {
+    const sessions = [
+      fakeSession({ inFlight: 100, isSaturated: true }),
+      fakeSession({ inFlight: 100, isSaturated: true }),
+      fakeSession({ inFlight: 3 }),
+    ];
+    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+    compare(0, 1, sessions.length);
+
+    expect(pool.next()).toBe(sessions[2]);
+  });
+
+  it("still routes requests to every session when none is healthy", () => {
+    const sessions = [
+      fakeSession({ isConnectionHealthy: false }),
       fakeSession({ isConnectionHealthy: false }),
       fakeSession({ isConnectionHealthy: false }),
     ];
     const pool = new ElastiCacheIntegrationsSessionPool(sessions);
 
-    expect(Array.from({ length: 4 }, () => pool.next())).toEqual([
-      sessions[0],
-      sessions[1],
-      sessions[0],
-      sessions[1],
-    ]);
+    const picked = new Set(Array.from({ length: 300 }, () => pool.next()));
+
+    expect(picked).toEqual(new Set(sessions));
+  });
+
+  it("returns the only session of a pool of one without a random choice", () => {
+    const random = vi.spyOn(Math, "random");
+    const session = fakeSession();
+
+    expect(new ElastiCacheIntegrationsSessionPool([session]).next()).toBe(session);
+    expect(random).not.toHaveBeenCalled();
   });
 
   it("opens every session at the same time", async () => {

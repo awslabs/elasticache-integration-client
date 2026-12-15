@@ -296,6 +296,16 @@ export class ElastiCacheIntegrationsSession {
     );
   }
 
+  /** Requests sent or waiting for capacity on the current connection. 0 with no connection. */
+  get inFlight(): number {
+    return this.connector?.inFlight ?? 0;
+  }
+
+  /** Whether the current connection has no free capacity. False with no connection. */
+  get isSaturated(): boolean {
+    return this.connector?.isSaturated ?? false;
+  }
+
   get connectionState(): ConnectionState {
     return this.connection;
   }

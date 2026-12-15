@@ -160,7 +160,7 @@ CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers
 
 ## Connections
 
-The client opens [`connectionPoolSize`](#configuration) connections to the cache, 1 by default. Each request goes to the next connection in turn that is connected. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total.
+The client opens [`connectionPoolSize`](#configuration) connections to the cache, 1 by default. Each request goes to the less busy of two connections picked at random, and a connection that is connected beats one that is not. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total. When the connection picked is full, the request goes to the least busy connection that is connected.
 
 More connections do not help in Node.js. One event loop thread runs every connection, so more connections add timers, TLS connections and IAM sign-ins without adding capacity. A small request still waits behind a large reply that is being read, because the same thread reads both, so extra connections do not shorten that wait either. Keep the default of 1 for the highest throughput.
 

@@ -1063,7 +1063,6 @@ describe("a pool of sessions", () => {
     });
     const other = fakeSession({ isConnectionHealthy: false });
     const pool = new ElastiCacheIntegrationsSessionPool([other, serving]);
-    pool.next();
 
     await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsOriginError);
   });
@@ -1077,8 +1076,9 @@ describe("a pool of sessions", () => {
       }),
     });
     const open = fakeSession({ isOpen: true, isConnectionHealthy: false });
+    // The pool prefers a healthy session, so the one reporting healthy serves.
+    Object.defineProperty(closed, "isConnectionHealthy", { value: true });
     const pool = new ElastiCacheIntegrationsSessionPool([open, closed]);
-    pool.next();
 
     await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsRequestNotSent);
   });
@@ -1089,10 +1089,13 @@ describe("a pool of sessions", () => {
         throw new ElastiCacheIntegrationsTimeoutError("timed out");
       }),
     });
-    const healthy = fakeSession();
+    const healthy = fakeSession({ isConnectionHealthy: false });
     const pool = new ElastiCacheIntegrationsSessionPool([failing, healthy]);
 
     await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsTimeoutError);
+    // The pool prefers a healthy session, so the failed one stops serving.
+    Object.defineProperty(healthy, "isConnectionHealthy", { value: true });
+    Object.defineProperty(failing, "isConnectionHealthy", { value: false });
     await expect(send(pool)).resolves.toMatchObject({ response: expect.any(HttpResponse) });
 
     expect(healthy.request).toHaveBeenCalledOnce();
