@@ -10,15 +10,15 @@ import {
   ElastiCacheIntegrationsOverridesRejected,
   ElastiCacheIntegrationsProtocolError,
   ElastiCacheIntegrationsRejectedError,
-} from "../src/errors.js";
-import { ElastiCacheIntegrationsRequest, RequestMetadata } from "../src/models.js";
+} from "../../src/errors.js";
+import { ElastiCacheIntegrationsRequest, RequestMetadata } from "../../src/models.js";
 import {
   parseConfigResponse,
   parseRequestResponse,
   serializeConfig,
   serializeRequest,
-} from "../src/protocol.js";
-import { decodeResp, encodeResp, RespPush } from "../src/resp.js";
+} from "../../src/protocol.js";
+import { decodeResp, encodeResp, RespPush } from "../../src/resp.js";
 
 // Cross-client wire vectors shared by all four clients.
 interface EncodeVector {
@@ -49,7 +49,7 @@ type DecodeVector =
   DecodeReplyVector | { name: string; reply: string; resp: "empty_push" | "empty_array" };
 
 const VECTORS = JSON.parse(
-  readFileSync(new URL("../../shared/protocol-vectors.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../../shared/protocol-vectors.json", import.meta.url), "utf8"),
 ) as { encode: EncodeVector[]; decode: DecodeVector[] };
 
 const ERRORS = {

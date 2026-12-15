@@ -16,8 +16,8 @@ import {
   ElastiCacheIntegrationsRejectedError,
   ElastiCacheIntegrationsRequestNotSent,
   ElastiCacheIntegrationsTimeoutError,
-} from "../src/errors.js";
-import * as elastiCacheIntegrations from "../src/index.js";
+} from "../../src/errors.js";
+import * as elastiCacheIntegrations from "../../src/index.js";
 
 const ERROR_TYPES = [
   ElastiCacheIntegrationsError,

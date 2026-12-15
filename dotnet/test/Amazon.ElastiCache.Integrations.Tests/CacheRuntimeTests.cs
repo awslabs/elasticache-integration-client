@@ -259,6 +259,32 @@ public class CacheRuntimeTests
         await server.WaitForCloseAsync();
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData(750)]
+    [InlineData(999)]
+    [InlineData(2000)]
+    public async Task InsufficientReplyBudgetDoesNotSendAFrame(int elapsedMs)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, requestTimeoutMs: 1000);
+        var auth = new IamAuthTokenProvider(options.CacheName, options.UserId, options.Region, new RotatingCredentials());
+        var startup = ElastiCacheIntegrationsConnector.OpenAsync(options, auth, """{"version":"1.0"}"""u8.ToArray(), cancellationToken);
+        await HandshakeAsync(server);
+        await using var connection = await startup;
+
+        var request = ElastiCacheIntegrationsProtocol.PrepareRequest(Request);
+        var startedAt = Stopwatch.GetTimestamp() - (long)Math.Ceiling(elapsedMs * (Stopwatch.Frequency / 1000.0));
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(
+            () => connection.RequestAsync(request, cancellationToken, startedAt));
+
+        var refresh = connection.RefreshConfigAsync(cancellationToken);
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("_\r\n");
+        await refresh;
+    }
+
     [Fact(Timeout = 15000)]
     public async Task DeferredTimeoutReleasesCapacityAndLatePushDoesNotAffectNextRequest()
     {

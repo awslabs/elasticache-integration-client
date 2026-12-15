@@ -13,7 +13,7 @@ import {
   PendingRequests,
   SocketReader,
   type SocketChunkSource,
-} from "../src/connection.js";
+} from "../../src/connection.js";
 import {
   ElastiCacheIntegrationsAuthError,
   ElastiCacheIntegrationsConnectionLost,
@@ -22,13 +22,13 @@ import {
   ElastiCacheIntegrationsProtocolError,
   ElastiCacheIntegrationsRequestNotSent,
   ElastiCacheIntegrationsTimeoutError,
-} from "../src/errors.js";
-import { parseRequestResponse } from "../src/protocol.js";
-import { RespError } from "../src/resp.js";
-import { MockCache, Reply } from "./mock-cache.js";
+} from "../../src/errors.js";
+import { parseRequestResponse } from "../../src/protocol.js";
+import { RespError } from "../../src/resp.js";
+import { MockCache, Reply } from "../mock-cache.js";
 
 const here = new URL(".", import.meta.url);
-const certPath = new URL("./fixtures/tls/localhost.crt", here);
+const certPath = new URL("../fixtures/tls/localhost.crt", here);
 const activeCaches: MockCache[] = [];
 
 afterEach(async () => {
@@ -56,7 +56,7 @@ async function startSniServer(host: string): Promise<{
   const server = createTlsServer(
     {
       cert: readFileSync(certPath),
-      key: readFileSync(new URL("./fixtures/tls/localhost.key", here)),
+      key: readFileSync(new URL("../fixtures/tls/localhost.key", here)),
     },
     (socket) => {
       servernames.push(socket.servername);

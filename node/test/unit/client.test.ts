@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { constructStack } from "@smithy/core/client";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 
-import { ElastiCacheIntegrationsConfigError } from "../src/errors.js";
+import { ElastiCacheIntegrationsConfigError } from "../../src/errors.js";
 
 const mocks = vi.hoisted(() => ({
   buildCacheAuthProvider: vi.fn(),
@@ -20,12 +20,12 @@ const mocks = vi.hoisted(() => ({
   handleConstructor: vi.fn(),
 }));
 
-vi.mock("../src/auth.js", () => ({
+vi.mock("../../src/auth.js", () => ({
   buildCacheAuthProvider: mocks.buildCacheAuthProvider,
 }));
 
-vi.mock("../src/connection.js", async () => ({
-  ...(await vi.importActual("../src/connection.js")),
+vi.mock("../../src/connection.js", async () => ({
+  ...(await vi.importActual("../../src/connection.js")),
   ElastiCacheIntegrationsConnector: class {
     constructor(...args: unknown[]) {
       mocks.connection(...args);
@@ -33,8 +33,8 @@ vi.mock("../src/connection.js", async () => ({
   },
 }));
 
-vi.mock("../src/session.js", async () => {
-  const actual = (await vi.importActual("../src/session.js")) as {
+vi.mock("../../src/session.js", async () => {
+  const actual = (await vi.importActual("../../src/session.js")) as {
     parseEndpoint: (endpoint: string) => [string, number];
   };
   return {
@@ -48,7 +48,7 @@ vi.mock("../src/session.js", async () => {
   };
 });
 
-vi.mock("../src/middleware.js", () => ({
+vi.mock("../../src/middleware.js", () => ({
   installedHandle: () => undefined,
   ElastiCacheIntegrationsHandle: class {
     constructor(...args: unknown[]) {
@@ -59,7 +59,7 @@ vi.mock("../src/middleware.js", () => ({
   },
 }));
 
-import { install } from "../src/client.js";
+import { install } from "../../src/client.js";
 
 const credentials = {
   accessKeyId: "AKIAEXAMPLE",
@@ -121,7 +121,7 @@ function setup() {
   mocks.session.open.mockResolvedValue(undefined);
 }
 
-const caCertsPath = fileURLToPath(new URL("./fixtures/tls/localhost.crt", import.meta.url));
+const caCertsPath = fileURLToPath(new URL("../fixtures/tls/localhost.crt", import.meta.url));
 
 const options = {
   endpoint: "cache.example.com:6379",
@@ -604,6 +604,25 @@ describe("install", () => {
         "clientConfiguration got an unexpected field 'fallbackDurationSeconds'",
       ),
     );
+    expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    expect(mocks.sessionConstructor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["endpoint", undefined, "endpoint is required"],
+    ["endpoint", null, "endpoint is required"],
+    ["endpoint", "", "endpoint is required"],
+    ["endpoint", 6379, "endpoint must be a string, got number"],
+    ["cacheName", undefined, "cacheName is required"],
+    ["cacheName", null, "cacheName is required"],
+    ["cacheName", "", "cacheName is required"],
+    ["cacheName", 42, "cacheName must be a string, got number"],
+  ])("rejects an unusable %s %j", async (name, value, message) => {
+    setup();
+
+    const result = install({ client: new FakeClient(), ...options, [name]: value as never });
+    await expect(result).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
+    await expect(result).rejects.toThrow(message);
     expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
     expect(mocks.sessionConstructor).not.toHaveBeenCalled();
   });
