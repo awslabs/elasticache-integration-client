@@ -14,7 +14,7 @@ await using var dynamodb = await ElastiCacheIntegrationsClient.CreateDynamoDBCli
     });
 ```
 
-The client uses the supplied AWS SDK credentials for both DynamoDB and the cache. It owns the cache session and closes it on disposal.
+The client owns the cache session and closes it on disposal. See [DynamoDB authorization](#dynamodb-authorization) for credential selection on each path.
 
 The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
 
@@ -29,6 +29,24 @@ If the wait expires, `Reconnect.FallbackDurationSeconds` determines how long eli
 An `AUTH_ERROR` reply causes immediate reconnect and allows the rejected request to use the origin within the fallback policy. A timeout, connection loss while waiting for capacity or a reply, or `ORIGIN_ERROR` or `INTERNAL_ERROR` on a healthy connection is surfaced as an SDK-retryable transport error. The adapter never directly replays an ambiguous request to DynamoDB. The SDK owns any retry.
 
 `Install`, `Attach`, and `CreateDynamoDBClient` also support caller-supplied interceptors.
+
+## DynamoDB authorization
+
+| SDK configuration | Cache path | Direct DynamoDB path |
+| --- | --- | --- |
+| `CreateDynamoDBClientAsync(credentials, config, options)` | The supplied `AWSCredentials` provider signs the cache IAM token for `UserId`. ElastiCache uses the authenticated session for cache requests and the corresponding identity for DynamoDB calls it makes on the caller's behalf. | The SDK signs with the same explicitly supplied provider. The constructor credentials take precedence over `config.DefaultAWSCredentials` and the configured SDK identity resolver. |
+| `Install` or `Attach` with a caller-supplied interceptor | The interceptor owns its authorization and any cache session. Use the same effective identity as the SDK. | Credentials supplied to the SDK constructor take precedence. Without constructor credentials, the SDK uses `DefaultAWSCredentials` when set, or resolves credentials using its configured identity resolver and defaults. |
+| `CreateDynamoDBClient(credentials, config, interceptor)` with a caller-supplied interceptor | The interceptor owns its authorization and any cache session. | The SDK uses the explicit constructor credentials. |
+
+The SDK v4 DynamoDB request models expose no per-operation credential override. Use a separate client and cache session for each effective identity, including sessions with different policies or tags. With a refreshable provider, use credentials that renew the same effective identity. The SDK resolves credentials for signing independently of cache authentication, which runs on connection setup and reauthentication. Changing the effective identity behind a running client can leave the cache and direct paths using different permissions until the cache session is refreshed.
+
+On the built-in cache path, `aws.request` omits the SDK's `Authorization`, `X-Amz-Date`, `X-Amz-Security-Token`, and `X-Amz-Content-Sha256` headers. The ElastiCache IAM token is sent during TLS-protected connection authentication and reauthentication. Direct bypass and fallback pass the original signed SDK request through to DynamoDB. A DynamoDB `AccessDeniedException` returned by the cache is delivered to the SDK as a service error. The cache protocol's `AUTH_ERROR` signals a cache session failure and follows the reconnection and fallback policy above.
+
+### Authorization verification
+
+The .NET authorization regression suite compares a plain AWS SDK client with the integration using a local TLS cache and an in-memory DynamoDB origin. Both test endpoints evaluate the same synthetic policy using the identity observed on their respective path. The suite covers allow and deny decisions for in-band and deferred cache replies, predicate bypass, and cache-authentication fallback. It also verifies SDK credential precedence after `Install`, checks the cache session identity, and checks that the cache request frame omits the SDK signing headers.
+
+The current .NET suite uses simulated authorization decisions. Live verification is required before claiming IAM authorization parity in a release. Give two test principals permission to connect to the cache and grant DynamoDB access to only one. With policies designed to produce the same decision through either endpoint, compare direct requests and cache misses for both principals. Use separate cache sessions. Warm an item with the allowed principal, confirm a cache hit, then request the same item through the denied principal's cache session. Include session-policy or key-scoped denials if those are part of the release scope. A denied request that returns cached data is release-blocking. Policies that use path-dependent IAM conditions can legitimately produce different decisions through ElastiCache and direct DynamoDB.
 
 ## Cache runtime
 
