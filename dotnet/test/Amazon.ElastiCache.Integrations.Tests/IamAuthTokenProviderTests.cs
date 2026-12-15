@@ -45,14 +45,14 @@ public class IamAuthTokenProviderTests
     }
 
     [Theory]
-    [InlineData("cache", "invalid.user", "UserId")]
-    [InlineData("invalid--cache", "user", "CacheName")]
-    public void TranslatesToolkitValidation(string cache, string user, string parameter)
+    [InlineData("cache", "invalid.user", "UserId", @"\A(?:default\.)?[a-z][a-z0-9-]*\z")]
+    [InlineData("my--cache", "user", "CacheName", @"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z")]
+    public void TranslatesToolkitValidation(string cache, string user, string parameter, string rule)
     {
         var error = Assert.Throws<ElastiCacheIntegrationsConfigurationException>(
             () => new IamAuthTokenProvider(cache, user, "us-east-1", new AnonymousAWSCredentials()));
 
-        Assert.Contains(parameter, error.Message);
+        Assert.Equal($"The value must match {rule}. (Parameter '{parameter}')", error.Message);
     }
 
     private static string[] QueryParameters(string token) =>

@@ -29,10 +29,9 @@ internal sealed class IamAuthTokenProvider
         }
         catch (InvalidParameterException e)
         {
-            var parameter = e.ParamName == nameof(IamAuthTokenOptions.ServerlessCacheName)
-                ? nameof(ElastiCacheIntegrationsClientOptions.CacheName)
-                : nameof(ElastiCacheIntegrationsClientOptions.UserId);
-            throw new ElastiCacheIntegrationsConfigurationException($"Invalid IAM authentication settings for {parameter}.", e);
+            var message = e.Message.Replace(nameof(IamAuthTokenOptions.ServerlessCacheName),
+                nameof(ElastiCacheIntegrationsClientOptions.CacheName), StringComparison.Ordinal);
+            throw new ElastiCacheIntegrationsConfigurationException(message, e);
         }
     }
 
