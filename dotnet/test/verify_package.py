@@ -33,7 +33,12 @@ def pack(build_dir):
 
 
 def inspect_package(package):
-    payload_paths = {ASSEMBLY, NUSPEC, "LICENSE", "README.md"}
+    payload_paths = {
+        ASSEMBLY, NUSPEC, "LICENSE", "README.md",
+        "lib/net8.0/AWS.DeveloperToolkit.ElastiCache.dll",
+        "licenses/developer-toolkit-elasticache/LICENSE",
+        "licenses/developer-toolkit-elasticache/NOTICE",
+    }
     required = payload_paths | {"[Content_Types].xml", "_rels/.rels"}
     with ZipFile(package) as archive:
         names = archive.namelist()
@@ -50,6 +55,9 @@ def inspect_package(package):
     for element, value in expected.items():
         if metadata.findtext(f"{{*}}{element}") != value:
             raise SystemExit(f"Expected {element}={value} in {package.name}")
+    if any(dependency.get("id") == "AWS.DeveloperToolkit.ElastiCache"
+           for dependency in metadata.findall(".//{*}dependency")):
+        raise SystemExit("The bundled toolkit must not be listed as a NuGet dependency.")
     return payload, metadata.findtext("{*}version")
 
 
