@@ -865,6 +865,55 @@ describe("ElastiCacheIntegrationsConnector", () => {
     await connector.close();
   });
 
+  it("counts requests holding a slot and requests waiting for one", async () => {
+    let requestNumber = 0;
+    const cache = await startCache({
+      responseFn: () => (++requestNumber === 1 ? Reply.requestId(42) : Reply.ok()),
+    });
+    const connector = new ElastiCacheIntegrationsConnector(cache.host, cache.port!, {
+      tls: false,
+      maxPending: 1,
+      requestTimeout: 2_000,
+    });
+    await connector.connect();
+    expect([connector.inFlight, connector.isSaturated]).toEqual([0, false]);
+
+    const first = connector.execute("aws.request", ...requestArgs("first"));
+    await vi.waitFor(() => expect(cache.requests).toHaveLength(1));
+    expect([connector.inFlight, connector.isSaturated]).toEqual([1, true]);
+
+    const second = connector.execute("aws.request", ...requestArgs("second"));
+    await vi.waitFor(() => expect(connector.inFlight).toBe(2));
+
+    cache.sendPush(42);
+    await first;
+    await second;
+    await vi.waitFor(() => expect(connector.inFlight).toBe(0));
+    expect(connector.isSaturated).toBe(false);
+    await connector.close();
+  });
+
+  it("does not count a request that gave up waiting for capacity", async () => {
+    const cache = await startCache({ responseFn: () => Reply.requestId(42) });
+    const connector = new ElastiCacheIntegrationsConnector(cache.host, cache.port!, {
+      tls: false,
+      maxPending: 1,
+      requestTimeout: 2_000,
+    });
+    await connector.connect();
+
+    const first = connector.execute("aws.request", ...requestArgs("first"));
+    first.catch(() => undefined);
+    await vi.waitFor(() => expect(cache.requests).toHaveLength(1));
+    const second = connector.execute("aws.request", ...requestArgs("second"));
+    second.catch(() => undefined);
+    await vi.waitFor(() => expect(connector.inFlight).toBe(2));
+
+    await expect(second).rejects.toBeInstanceOf(ElastiCacheIntegrationsRequestNotSent);
+    expect(connector.inFlight).toBe(1);
+    await connector.close();
+  });
+
   it("does not send after admission consumes the request budget", async () => {
     let requestNumber = 0;
     const cache = await startCache({

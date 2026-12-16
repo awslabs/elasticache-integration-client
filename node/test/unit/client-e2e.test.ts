@@ -112,6 +112,7 @@ describe("public client", () => {
       endpoint: cache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     });
 
     const preCacheRequests: HttpRequest[] = [];
@@ -217,6 +218,7 @@ describe("public DynamoDB client", () => {
       endpoint: cache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     });
 
     const preCacheRequests: HttpRequest[] = [];
@@ -341,6 +343,7 @@ describe("public DynamoDB client", () => {
       endpoint: onceCache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     };
     const getItem = () =>
       dynamodb.send(
@@ -366,6 +369,42 @@ describe("public DynamoDB client", () => {
     } finally {
       dynamodb.destroy();
       await onceCache.stop();
+    }
+  });
+
+  it.each([
+    [undefined, 1],
+    [1, 1],
+    [5, 5],
+  ])("with connectionPoolSize %s opens %s connections to the cache", async (size, connections) => {
+    const poolCache = new MockCache({ tls: true });
+    await poolCache.start();
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      endpoint: "http://127.0.0.1:1",
+      credentials: {
+        accessKeyId: "AKIAEXAMPLE",
+        secretAccessKey: "secret-example",
+        sessionToken: "token-example",
+      },
+    });
+
+    try {
+      await install({
+        client: dynamodb,
+        endpoint: poolCache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+        ...(size === undefined ? {} : { clientConfiguration: { connectionPoolSize: size } }),
+      });
+
+      expect(poolCache.connectionCount).toBe(connections);
+      expect(poolCache.cacheCommandLog.filter((command) => command === "hello")).toHaveLength(
+        connections,
+      );
+    } finally {
+      dynamodb.destroy();
+      await poolCache.stop();
     }
   });
 

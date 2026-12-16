@@ -199,6 +199,8 @@ export class MockCache {
   // Server state.
   private server?: NetServer | TlsServer;
   private sockets = new Set<Socket>();
+  /** Connections accepted so far, including ones that have since closed. */
+  connectionCount = 0;
 
   constructor(options: MockCacheOptions = {}) {
     // Callers usually override only `predicates`; the rest of a valid config
@@ -384,6 +386,7 @@ export class MockCache {
 
   // RESP command reader: client-to-cache traffic is always an array of bulk strings.
   private handleConnection(socket: Socket): void {
+    this.connectionCount++;
     this.sockets.add(socket);
     let pending = Buffer.alloc(0);
     let hung = false;
