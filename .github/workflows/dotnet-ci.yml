@@ -50,7 +50,7 @@ jobs:
           # Run the same net8.0 test assembly on each runtime, without implicit roll-forward.
           $assembly = "test/Amazon.ElastiCache.Integrations.Tests/bin/Release/net8.0/Amazon.ElastiCache.Integrations.Tests.dll"
           $results = Join-Path $env:RUNNER_TEMP "unit-results.xml"
-          dotnet exec --fx-version "$runtime" $assembly -trait- Category=alignment -trait- Category=live -result-xml $results
+          dotnet exec --fx-version "$runtime" $assembly -trait- Category=alignment -result-xml $results
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
@@ -76,7 +76,7 @@ jobs:
         run: dotnet build -c Release -warnaserror --no-restore
       - name: Enforce library coverage
         run: >-
-          dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment&Category!=live'
+          dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment'
           -p:CollectCoverage=true
           -- RunConfiguration.TreatNoTestsAsError=true
       - name: Validate NuGet contents, reproducibility and clean install

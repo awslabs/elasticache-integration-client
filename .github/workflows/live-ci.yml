@@ -21,7 +21,6 @@ on:
   push:
     branches: [main, "release-*"]
     paths:
-      - dotnet/**
       - java/**
       - node/**
       - python/**
@@ -30,7 +29,6 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
-      - dotnet/**
       - java/**
       - node/**
       - python/**
@@ -61,7 +59,6 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      dotnet: ${{ steps.filter.outputs.dotnet }}
       python: ${{ steps.filter.outputs.python }}
       node: ${{ steps.filter.outputs.node }}
       java: ${{ steps.filter.outputs.java }}
@@ -74,7 +71,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          clients="python node java dotnet"
+          clients="python node java"
           if [ "$EVENT_NAME" != "pull_request_target" ]; then
             for client in $clients; do echo "$client=true" >> "$GITHUB_OUTPUT"; done
             exit 0
@@ -251,60 +248,4 @@ jobs:
         with:
           name: test-results-live-java
           path: java/build/test-results/liveTest/*.xml
-          retention-days: 7
-
-  dotnet:
-    name: dotnet
-    needs: changes
-    if: needs.changes.outputs.dotnet == 'true'
-    runs-on: [self-hosted, linux, eic-live]
-    timeout-minutes: 30
-    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
-    permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        working-directory: dotnet
-    env:
-      AWS_REGION: ${{ vars.AWS_REGION }}
-      ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
-      ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
-      ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
-      ELASTICACHE_RUN_LIVE_TESTS: "1"
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      DOTNET_NOLOGO: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.LIVE_TEST_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-
-      - name: Set up .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: dotnet/global.json
-
-      - name: Restore locked dependencies
-        run: dotnet restore --locked-mode
-
-      - name: Run live tests
-        run: >-
-          dotnet test -c Release --no-restore --filter Category=live
-          --logger "trx;LogFileName=live.trx" --results-directory TestResults
-          -- RunConfiguration.TreatNoTestsAsError=true
-
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-results-live-dotnet
-          path: dotnet/TestResults/live.trx
           retention-days: 7

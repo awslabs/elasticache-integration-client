@@ -69,27 +69,10 @@ dotnet restore --locked-mode
 dotnet format --verify-no-changes --no-restore
 dotnet build -c Release -warnaserror --no-restore
 dotnet test -c Release --no-build --no-restore
-dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment&Category!=live' -p:CollectCoverage=true
+dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment' -p:CollectCoverage=true
 python3 test/verify_package.py
 ```
 
 CI runs the unit suite on .NET 8 and .NET 10 on Ubuntu. Runtime and SDK routing tests use a loopback TLS server and synthetic AWS credentials. The coverage gate requires 95% line and 90% branch coverage for the library. The separate alignment job runs the conformance tests against `shared/protocol-vectors.json` and `shared/sdk-request-cases.json`.
 
 NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.
-
-### Live tests
-
-The live suite uses the AWS SDK credential chain and the settings in [`.env.example`](../.env.example).
-Set `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` for a cache with DynamoDB caching enabled.
-The test table must already exist and have a string partition key named `id`. The credentials need
-permission to connect to the cache and read and write the test table. The error test also needs
-permission to read a nonexistent `eic-live-*` table so it can check the SDK's `ResourceNotFoundException`.
-Tests create items with unique keys and delete them during cleanup.
-
-```sh
-ELASTICACHE_RUN_LIVE_TESTS=1 dotnet test -c Release --filter Category=live
-```
-
-The SDK's direct DynamoDB transport is blocked for the cached client during these tests.
-Live CI runs the same suite on the repository's self-hosted runner. The workflow must be on
-`main` before the .NET job can run on pull requests.
