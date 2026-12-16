@@ -418,3 +418,15 @@ class ElastiCacheIntegrationsSession:
     def is_connection_healthy(self) -> bool:
         """Whether requests can currently use a live configured connection."""
         return self._connection_manager.connection_healthy
+
+    @property
+    def in_flight(self) -> int:
+        """Requests sent or waiting for capacity on the current connection. 0 with no connection."""
+        connector = self._connection_manager.connector
+        return connector.in_flight if connector else 0
+
+    @property
+    def is_saturated(self) -> bool:
+        """Whether the current connection has no free capacity. False with no connection."""
+        connector = self._connection_manager.connector
+        return connector.is_saturated if connector else False

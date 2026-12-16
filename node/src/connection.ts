@@ -1153,20 +1153,31 @@ export class ElastiCacheIntegrationsConnector {
     reportedTimeoutMs: number,
   ): Promise<RespValue> {
     return new Promise<RespValue>((resolve, reject) => {
+      let immediate: NodeJS.Immediate | undefined;
       const timer = setTimeout(() => {
-        reject(
-          new ElastiCacheIntegrationsTimeoutError(`request timed out after ${reportedTimeoutMs}ms`),
-        );
+        // After a blocked event loop, an expired timer can run before a queued socket read.
+        immediate = setImmediate(() => {
+          reject(
+            new ElastiCacheIntegrationsTimeoutError(
+              `request timed out after ${reportedTimeoutMs}ms`,
+            ),
+          );
+        });
+        if (this.backgroundInitialization) immediate.unref?.();
       }, waitMs);
       if (this.backgroundInitialization) timer.unref?.();
 
+      const cleanup = () => {
+        clearTimeout(timer);
+        clearImmediate(immediate);
+      };
       response.then(
         (value) => {
-          clearTimeout(timer);
+          cleanup();
           resolve(value);
         },
         (error: unknown) => {
-          clearTimeout(timer);
+          cleanup();
           reject(error);
         },
       );

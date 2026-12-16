@@ -345,6 +345,8 @@ class MockCache:
         self.requests: list[ReceivedRequest] = []  # decoded aws.request records, in order
         self.config_overrides: list[dict | None] = []  # decoded aws.config overrides, in order
         self.protocol_errors: list[str] = []  # RESP framing violations by the client, in order
+        self._connection_count = 0  # connections accepted, counted under a lock
+        self._count_lock = threading.Lock()
 
         # Server state.
         self._listen_sock: socket.socket | None = None
@@ -369,6 +371,12 @@ class MockCache:
     @property
     def endpoint(self) -> str:
         return f"{self.host}:{self.port}"
+
+    @property
+    def connection_count(self) -> int:
+        """How many client connections the mock has accepted so far."""
+        with self._count_lock:
+            return self._connection_count
 
     @property
     def last_request_args(self) -> list[bytes] | None:
@@ -529,7 +537,9 @@ class MockCache:
         self._listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listen_sock.bind(("127.0.0.1", 0))
-        self._listen_sock.listen(16)
+        # A pooled client opens all its connections at once. On Linux, a backlog below that drops
+        # connection attempts, which retry after about 1 s and time out the test.
+        self._listen_sock.listen(64)
         self.host, self.port = self._listen_sock.getsockname()[:2]
 
         self._accept_thread = threading.Thread(
@@ -574,6 +584,8 @@ class MockCache:
             threading.Thread(target=self._handle_connection, args=(conn,), daemon=True).start()
 
     def _handle_connection(self, conn: socket.socket) -> None:
+        with self._count_lock:
+            self._connection_count += 1
         if self.tls:
             assert self._ssl_ctx is not None
             try:
@@ -809,6 +821,8 @@ def mock_connector() -> ElastiCacheIntegrationsConnector:
     conn.request_timeout_ms = 5000
     # A property autospec leaves as a bare Mock; must be a real bool tests can flip.
     conn.is_alive = True
+    conn.in_flight = 0
+    conn.is_saturated = False
 
     def _execute(command, *args, timeout_ms=None):
         if command == "aws.config":
@@ -826,6 +840,8 @@ def mock_session() -> ElastiCacheIntegrationsSession:
     session = create_autospec(ElastiCacheIntegrationsSession, instance=True)
     session.is_open = True
     session.is_connection_healthy = True
+    session.in_flight = 0
+    session.is_saturated = False
     session.request.return_value = ElastiCacheIntegrationsResponse(
         status_code=200, headers={}, body=b"{}"
     )

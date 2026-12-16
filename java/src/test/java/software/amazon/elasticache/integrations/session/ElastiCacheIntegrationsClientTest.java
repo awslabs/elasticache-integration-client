@@ -154,6 +154,33 @@ class ElastiCacheIntegrationsClientTest {
     }
 
     @Test
+    void installOpensOneConnectionPerPooledSession() {
+        replyWithTables("from-cache");
+
+        try (DynamoDbClient client =
+                cacheBuilder()
+                        .clientConfiguration(
+                                ElastiCacheIntegrationsClientConfiguration.builder()
+                                        .connectionTimeoutMs(10_000)
+                                        .connectionPoolSize(3)
+                                        .build())
+                        .install(appBuilder())) {
+            assertEquals(3, cache.getAuthAttempts().size());
+            for (int i = 0; i < 6; i++) {
+                assertEquals(Collections.singletonList("from-cache"), client.listTables().tableNames());
+            }
+        }
+        assertEquals(6, cache.getRequests().size());
+    }
+
+    @Test
+    void installOpensThirtyTwoConnectionsByDefault() {
+        try (DynamoDbClient client = cacheBuilder().install(appBuilder())) {
+            assertEquals(32, cache.getAuthAttempts().size());
+        }
+    }
+
+    @Test
     void requestCredentialsOverrideBypassesCacheWithZeroFallback() {
         RecordingOriginClient origin = new RecordingOriginClient(true);
         AwsCredentialsProvider overrideCredentials =
@@ -892,6 +919,12 @@ class ElastiCacheIntegrationsClientTest {
                         cacheBuilder()
                                 .endpoint("localhost:" + relay.getPort())
                                 .originHttpClient(origin)
+                                // The assertions count reconnects of one connection.
+                                .clientConfiguration(
+                                        ElastiCacheIntegrationsClientConfiguration.builder()
+                                                .connectionTimeoutMs(10_000)
+                                                .connectionPoolSize(1)
+                                                .build())
                                 .install(appBuilder())) {
             relay.disconnectClients();
 
