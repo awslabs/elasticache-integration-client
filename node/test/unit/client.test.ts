@@ -721,6 +721,7 @@ describe("install", () => {
     sdkClient.destroy();
 
     await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+    await expect(installing).rejects.not.toHaveProperty("cause");
     expect(sdkDestroy).toHaveBeenCalledOnce();
     expect(sdkClient.destroy).toBe(sdkDestroy);
     expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
@@ -753,6 +754,8 @@ describe("install", () => {
         await expect(installing).rejects.toMatchObject({
           cause: expect.objectContaining({ cause: failure }),
         });
+      } else {
+        await expect(installing).rejects.not.toHaveProperty("cause");
       }
       await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
       expect(sdkDestroy).toHaveBeenCalledOnce();

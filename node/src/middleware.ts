@@ -277,6 +277,7 @@ const HANDLE = Symbol.for("aws-elasticache-integration-client.handle");
 export class PendingInstallation {
   private readonly sdkDestroy: () => void;
   private destroyed = false;
+  private shutdownError: ElastiCacheIntegrationsConnectionError | undefined;
   private installedDestroy: (() => void) | undefined;
   onDestroy: (() => void) | undefined;
 
@@ -292,12 +293,12 @@ export class PendingInstallation {
   }
 
   checkOpen(options?: ErrorOptions): void {
-    if (this.destroyed) {
-      throw new ElastiCacheIntegrationsConnectionError(
-        "AWS SDK client destroyed during install()",
-        options,
-      );
-    }
+    if (!this.destroyed) return;
+    this.shutdownError ??= new ElastiCacheIntegrationsConnectionError(
+      "AWS SDK client destroyed during install()",
+      options,
+    );
+    if (options?.cause !== this.shutdownError) throw this.shutdownError;
   }
 
   /** Let the ready handle take over from the startup wrapper. */
