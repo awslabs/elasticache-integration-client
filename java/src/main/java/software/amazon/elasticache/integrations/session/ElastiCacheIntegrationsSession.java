@@ -442,7 +442,9 @@ class ElastiCacheIntegrationsSession implements Closeable {
                     reauthRefresher = nextReauthRefresher;
                     state = State.OPEN;
                 }
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | Error failure) {
+                // An Error, such as running out of native threads, can come after the config
+                // refresher has started. Stop it here, because close() cannot see it yet.
                 synchronized (stateLock) {
                     if (candidate == established) {
                         candidate = null;
@@ -800,6 +802,18 @@ class ElastiCacheIntegrationsSession implements Closeable {
     boolean isConnectionHealthy() {
         ElastiCacheIntegrationsConnector active = connector;
         return state == State.OPEN && active != null && active.isReady();
+    }
+
+    /** Return the requests sent or waiting for capacity on the current connection, or 0 with none. */
+    int inFlight() {
+        ElastiCacheIntegrationsConnector active = connector;
+        return active != null ? active.inFlight() : 0;
+    }
+
+    /** Return whether the current connection has no free capacity, or false with none. */
+    boolean isSaturated() {
+        ElastiCacheIntegrationsConnector active = connector;
+        return active != null && active.isSaturated();
     }
 
     private ConnectionSnapshot initializeWithTimeout(
