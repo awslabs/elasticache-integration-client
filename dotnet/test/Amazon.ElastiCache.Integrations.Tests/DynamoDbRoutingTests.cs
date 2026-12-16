@@ -82,50 +82,6 @@ public sealed class DynamoDbRoutingTests
     }
 
     [Fact(Timeout = 15000)]
-    public async Task RejectsCompetingInstallsDuringStartupAndAllowsRetryAfterFailure()
-    {
-        var token = TestContext.Current.CancellationToken;
-        using var root = TestCertificate.Create();
-        await using var server = new MockCache(root);
-        using var origin = new Origin();
-        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
-        var options = new ElastiCacheIntegrationsClientOptions
-        {
-            Endpoint = server.Endpoint,
-            CacheName = "test-cache",
-            Region = "us-east-1",
-            CaCertificates = new X509Certificate2Collection(root),
-            Reconnect = new() { AttemptTimeoutMs = 10000 },
-        };
-        var credentials = new BasicAWSCredentials("test-access-key", "test-secret-key");
-        Task<ElastiCacheIntegrationsDynamoDBClient> Start() =>
-            ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(credentials, config, options, origin, token);
-
-        var first = Start();
-        await ReadConfigRequestAsync(server);
-        var concurrent = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(Start);
-        Assert.Contains("already in progress", concurrent.Message);
-        var otherConfig = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
-        await using var other = ElastiCacheIntegrationsClient.Install(otherConfig, new DecliningInterceptor(), origin);
-        Assert.Throws<ElastiCacheIntegrationsConfigurationException>(() => other.Attach(config));
-        Assert.Null(config.HttpClientFactory);
-        Assert.False(server.HasPendingConnection);
-
-        await server.SendAsync("-CONFIG_INVALID rejected\r\n");
-        await Assert.ThrowsAsync<ElastiCacheIntegrationsOverridesRejectedException>(() => first);
-
-        var retry = Start();
-        await ReadConfigRequestAsync(server);
-        await server.SendAsync(MockCache.Bulk(AllowAll));
-        await using var client = await retry;
-        var read = client.GetItemAsync(Get("Cached"), token);
-        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
-        await server.SendAsync(MockCache.Served(CachedItem));
-        Assert.Equal("cache", (await read).Item["Artist"].S);
-        Assert.Equal(0, origin.Calls);
-    }
-
-    [Fact(Timeout = 15000)]
     public async Task ServesAHitAndADeferredMissThroughTheSdk()
     {
         using var root = TestCertificate.Create();
@@ -717,15 +673,5 @@ public sealed class DynamoDbRoutingTests
                 RequestMessage = request,
             };
         }
-    }
-
-    private sealed class DecliningInterceptor : IElastiCacheIntegrationsRequestInterceptor
-    {
-        public ValueTask<HttpResponseMessage?> InterceptAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            ValueTask.FromResult<HttpResponseMessage?>(null);
-
-        public void Dispose() { }
-
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

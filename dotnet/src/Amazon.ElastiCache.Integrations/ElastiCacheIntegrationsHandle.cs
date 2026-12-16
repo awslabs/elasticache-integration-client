@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Runtime.CompilerServices;
 using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations;
@@ -12,7 +11,6 @@ namespace Amazon.ElastiCache.Integrations;
 /// </summary>
 public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposable
 {
-    private static readonly ConditionalWeakTable<ClientConfig, SemaphoreSlim> Installations = new();
     private readonly object _gate = new();
     private readonly IElastiCacheIntegrationsRequestInterceptor _interceptor;
     private readonly HttpMessageHandler? _originHandler;
@@ -36,37 +34,12 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
     public void Attach(ClientConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var installation = ReserveInstallation(config);
-        try
-        {
-            AttachReserved(config);
-        }
-        finally
-        {
-            installation.Release();
-        }
-    }
-
-    internal void AttachReserved(ClientConfig config)
-    {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(!_accepting, this);
             EnsureFactoryAvailable(config);
             config.HttpClientFactory = new ElastiCacheIntegrationsHttpClientFactory(this, _originHandler);
         }
-    }
-
-    internal static SemaphoreSlim ReserveInstallation(ClientConfig config)
-    {
-        var installation = Installations.GetValue(config, static _ => new SemaphoreSlim(1, 1));
-        if (!installation.Wait(0))
-        {
-            throw new ElastiCacheIntegrationsConfigurationException(
-                "An ElastiCache integration installation is already in progress for this AWS SDK client configuration.");
-        }
-
-        return installation;
     }
 
     internal static void EnsureFactoryAvailable(ClientConfig config)
