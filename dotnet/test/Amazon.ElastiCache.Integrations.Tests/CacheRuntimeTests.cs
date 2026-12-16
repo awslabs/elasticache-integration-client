@@ -259,6 +259,32 @@ public class CacheRuntimeTests
         await server.WaitForCloseAsync();
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData(750)]
+    [InlineData(999)]
+    [InlineData(2000)]
+    public async Task InsufficientReplyBudgetDoesNotSendAFrame(int elapsedMs)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var options = Options(server, root, requestTimeoutMs: 1000);
+        var auth = new IamAuthTokenProvider(options.CacheName, options.UserId, options.Region, new RotatingCredentials());
+        var startup = ElastiCacheIntegrationsConnector.OpenAsync(options, auth, """{"version":"1.0"}"""u8.ToArray(), cancellationToken);
+        await HandshakeAsync(server);
+        await using var connection = await startup;
+
+        var request = ElastiCacheIntegrationsProtocol.PrepareRequest(Request);
+        var startedAt = Stopwatch.GetTimestamp() - (long)Math.Ceiling(elapsedMs * (Stopwatch.Frequency / 1000.0));
+        await Assert.ThrowsAsync<ElastiCacheIntegrationsRequestNotSentException>(
+            () => connection.RequestAsync(request, cancellationToken, startedAt));
+
+        var refresh = connection.RefreshConfigAsync(cancellationToken);
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("_\r\n");
+        await refresh;
+    }
+
     [Fact(Timeout = 15000)]
     public async Task DeferredTimeoutReleasesCapacityAndLatePushDoesNotAffectNextRequest()
     {
@@ -705,7 +731,11 @@ public class CacheRuntimeTests
         var hello = await server.ReadCommandAsync();
         Assert.Equal(5, hello.Length);
         Assert.Equal(["HELLO", "3", "AUTH", "default.iam-user"], hello[..4]);
-        Assert.StartsWith("test-cache/?Action=connect&User=default.iam-user&ResourceType=ServerlessCache", hello[4]);
+        Assert.StartsWith("test-cache/?", hello[4]);
+        var parameters = hello[4].Split('?', 2)[1].Split('&');
+        Assert.Contains("Action=connect", parameters);
+        Assert.Contains("User=default.iam-user", parameters);
+        Assert.Contains("ResourceType=ServerlessCache", parameters);
         return hello[4];
     }
 

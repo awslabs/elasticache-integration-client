@@ -45,19 +45,27 @@ function compilePredicate(entry: unknown): CompiledPredicate {
   if (typeof entry.expr !== "string") {
     throw new ElastiCacheIntegrationsConfigUnevaluable("Predicate entry has no string 'expr'");
   }
-  const variables = isRecord(entry.vars) ? entry.vars : {};
+  const variables = isRecord(entry.vars)
+    ? Object.fromEntries(
+        Object.entries(entry.vars).filter(([name]) => {
+          if (Object.hasOwn(REQUEST_VARIABLES, name)) {
+            console.warn(`Ignoring predicate variable '${name}': reserved context name`);
+            return false;
+          }
+          return true;
+        }),
+      )
+    : {};
 
   let expression: ParseResult;
   let valid: boolean;
   try {
     const environment = new Environment({ homogeneousAggregateLiterals: false });
     for (const [name, type] of Object.entries(REQUEST_VARIABLES)) {
-      environment.registerVariable(name, Object.hasOwn(variables, name) ? "dyn" : type);
+      environment.registerVariable(name, type);
     }
     for (const name of Object.keys(variables)) {
-      if (!Object.hasOwn(REQUEST_VARIABLES, name)) {
-        environment.registerVariable(name, "dyn");
-      }
+      environment.registerVariable(name, "dyn");
     }
 
     expression = environment.parse(entry.expr);
@@ -73,7 +81,7 @@ function compilePredicate(entry: unknown): CompiledPredicate {
       `Predicate expression cannot be compiled: ${JSON.stringify(entry.expr)}`,
     );
   }
-  return { expression, variables: { ...variables } };
+  return { expression, variables };
 }
 
 /**
