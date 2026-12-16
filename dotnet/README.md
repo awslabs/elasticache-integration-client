@@ -5,6 +5,7 @@ ElastiCache Integrations provides a caching layer for AWS SDK for .NET v4 Dynamo
 ## Requirements
 
 - .NET 8 SDK to build the examples. The library targets `net8.0` and CI exercises it on .NET 8 and .NET 10.
+- SDK 8.0.426 or a later patch in the 8.0.4xx feature band to run `dotnet pack` or the package verifier from `dotnet/`. [`global.json`](global.json) selects the SDK with `latestPatch`. An installation with only the .NET 9 or 10 SDK fails SDK selection in this directory.
 - AWS SDK for .NET v4. The preview package requires `AWSSDK.DynamoDBv2` 4.0.107.3 or later and `AWSSDK.Core` 4.0.102.11 or later. NuGet restores both as dependencies.
 
 ## Installation
@@ -54,7 +55,7 @@ Console.WriteLine(response.Item is { Count: > 0 } item ? item["id"].S : "Item no
 
 ### After
 
-Create the client with `CreateDynamoDBClientAsync` and supply the cache options. Use an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled and a policy that permits `GetItem` for the table. Run the app from a network that can reach the cache’s TLS endpoint and DynamoDB. [Set up DynamoDB caching](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ddb-caching-getting-started.html)
+Create the client with `CreateDynamoDBClientAsync` and supply the cache options. Use an ElastiCache Serverless for Valkey cache with DynamoDB caching enabled and a policy that permits `GetItem` for the table. Run the app from a network that can reach the cache's TLS endpoint and DynamoDB. [Set up DynamoDB caching](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/ddb-caching-getting-started.html)
 
 ```csharp
 using Amazon;
@@ -156,7 +157,9 @@ The client periodically confirms its policy with the cache. A successful refresh
 
 If the cache has no free slot, a request can wait for capacity while reserving a quarter of `CacheRequestTimeoutMs` for the reply. If it runs out of time before it can send, it goes directly to DynamoDB unless `Reconnect.FallbackDurationSeconds` is `0`. An `AUTH_ERROR` reply to a DynamoDB request starts reconnection. That rejected request can go directly to DynamoDB immediately if the fallback policy permits it.
 
-To continue with a plain DynamoDB client after an ElastiCache startup error, replace the client creation in the [After example](#after) with the following. The base exception covers connection failures, IAM rejections, and overrides rejections.
+To continue with a plain DynamoDB client after an ElastiCache startup error, replace the client creation in the [After example](#after) with the following. The base exception covers connection failures, IAM rejections, and overrides rejections. It also covers invalid configuration and unevaluable routing predicates.
+
+The factory throws `ElastiCacheIntegrationsConfigurationException` before connecting for invalid options, such as a malformed `Endpoint`, or when the SDK configuration already has an `HttpClientFactory`. It throws `ElastiCacheIntegrationsConfigUnevaluableException` if the cache supplies a policy whose routing predicates cannot be compiled. The catch below logs these errors and continues without caching.
 
 ```csharp
 using var dynamodb = await CreateClientAsync();
@@ -168,9 +171,14 @@ async Task<AmazonDynamoDBClient> CreateClientAsync()
         return await ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
             credentials, config, cacheOptions);
     }
-    catch (ElastiCacheIntegrationsException)
+    catch (ElastiCacheIntegrationsException error)
     {
-        Console.Error.WriteLine("Could not initialize ElastiCache. Using DynamoDB directly.");
+        Console.Error.WriteLine($"Could not initialize ElastiCache ({error.GetType().Name}). Using DynamoDB directly.");
+        if (error is ElastiCacheIntegrationsConfigurationException or ElastiCacheIntegrationsConfigUnevaluableException)
+        {
+            Console.Error.WriteLine(error.Message);
+        }
+
         return new AmazonDynamoDBClient(credentials, config);
     }
 }
@@ -178,7 +186,7 @@ async Task<AmazonDynamoDBClient> CreateClientAsync()
 
 ## Authentication
 
-Make AWS credentials available to the SDK’s default credential chain, for example through a configured AWS profile or the workload’s IAM role. The client uses the supplied credential provider for DynamoDB requests and to sign IAM tokens for the cache. Use an IAM-enabled ElastiCache user from the group associated with the cache. The client defaults to `default.iam-user`. Set `UserId` if you use a different ElastiCache user. [AWS SDK credential resolution](https://docs.aws.amazon.com/sdk-for-net/v4/developer-guide/creds-assign.html) · [ElastiCache IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
+Make AWS credentials available to the SDK's default credential chain, for example through a configured AWS profile or the workload's IAM role. The client uses the supplied credential provider for DynamoDB requests and to sign IAM tokens for the cache. Use an IAM-enabled ElastiCache user from the group associated with the cache. The client defaults to `default.iam-user`. Set `UserId` if you use a different ElastiCache user. [AWS SDK credential resolution](https://docs.aws.amazon.com/sdk-for-net/v4/developer-guide/creds-assign.html) · [ElastiCache IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
 
 Grant the application's IAM identity `elasticache:Connect` on both the cache and the ElastiCache user. Also grant the DynamoDB permissions for the operations the app calls, including direct requests during fallback. The following policy covers the example. Replace the Region, account ID, and resource names with yours.
 
@@ -203,7 +211,7 @@ Grant the application's IAM identity `elasticache:Connect` on both the cache and
 }
 ```
 
-The client verifies the cache’s TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected or the credential provider fails, the client retries with backoff on the open connection.
+The client verifies the cache's TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected or the credential provider fails, the client retries with backoff on the open connection.
 
 ## Logging
 
