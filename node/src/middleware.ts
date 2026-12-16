@@ -273,14 +273,6 @@ function clearCachedHandlers(client: ElastiCacheIntegrationsCompatibleClient): v
  */
 const HANDLE = Symbol.for("aws-elasticache-integration-client.handle");
 
-/** Return the reservation or installed handle attached to `sdkClient`. */
-export function clientInstallation(
-  sdkClient: object,
-): PendingInstallation | ElastiCacheIntegrationsHandle | undefined {
-  return Reflect.get(sdkClient, HANDLE) as
-    PendingInstallation | ElastiCacheIntegrationsHandle | undefined;
-}
-
 /** Owns the client during startup, before request interception is ready. */
 export class PendingInstallation {
   private readonly sdkDestroy: () => void;
@@ -289,7 +281,7 @@ export class PendingInstallation {
   onDestroy: (() => void) | undefined;
 
   constructor(private readonly sdkClient: ElastiCacheIntegrationsCompatibleClient) {
-    if (clientInstallation(sdkClient)) {
+    if (Reflect.get(sdkClient, HANDLE)) {
       throw new ElastiCacheIntegrationsConfigError(
         "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
       );
@@ -318,7 +310,7 @@ export class PendingInstallation {
 
   release(): void {
     this.onDestroy = undefined;
-    if (clientInstallation(this.sdkClient) !== this) return;
+    if (Reflect.get(this.sdkClient, HANDLE) !== this) return;
     this.sdkClient.destroy = this.sdkDestroy;
     Reflect.deleteProperty(this.sdkClient, HANDLE);
   }

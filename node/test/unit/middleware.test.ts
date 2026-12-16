@@ -28,7 +28,6 @@ import {
 import {
   awsToCacheRequest,
   installCacheMiddleware,
-  clientInstallation,
   ElastiCacheIntegrationsHandle,
   cacheToHttpResponse,
   cacheMiddleware as routeMiddleware,
@@ -392,7 +391,8 @@ describe("ElastiCacheIntegrationsHandle", () => {
     // An app that both imports and requires the package loads the ESM and CJS builds side by side.
     vi.resetModules();
     const otherCopy = await import("../../src/middleware.js");
-    expect(otherCopy.clientInstallation).not.toBe(clientInstallation);
+    expect(otherCopy.ElastiCacheIntegrationsHandle).not.toBe(ElastiCacheIntegrationsHandle);
+    const handleKey = Symbol.for("aws-elasticache-integration-client.handle");
     const sdkClient = {
       middlewareStack: constructStack<object, object>(),
       config: { requestHandler: fakeRequestHandler() },
@@ -400,10 +400,11 @@ describe("ElastiCacheIntegrationsHandle", () => {
     };
 
     const handle = new ElastiCacheIntegrationsHandle(sdkClient, fakeSession(), "svc");
-    expect(otherCopy.clientInstallation(sdkClient)).toBe(handle);
+    expect(Reflect.get(sdkClient, handleKey)).toBe(handle);
+    expect(() => new otherCopy.PendingInstallation(sdkClient)).toThrow("install once per client");
 
     handle.shutdown();
-    expect(otherCopy.clientInstallation(sdkClient)).toBeUndefined();
+    expect(Reflect.get(sdkClient, handleKey)).toBeUndefined();
   });
 });
 
