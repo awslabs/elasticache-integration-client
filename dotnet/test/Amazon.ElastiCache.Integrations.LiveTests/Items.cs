@@ -1,7 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Diagnostics;
 using System.Security.Cryptography;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
@@ -98,22 +97,25 @@ internal sealed class Items(AmazonDynamoDBClient origin, string table) : IAsyncD
     /// <summary>Waits until a normal, eventually consistent DynamoDB read finds <paramref name="item"/> or misses it.</summary>
     private async Task WaitForOriginAsync(Dictionary<string, AttributeValue> item, bool present)
     {
-        var timer = Stopwatch.StartNew();
-        while (true)
+        // The deadline also cancels a read in flight, so a slow request or SDK retry cannot outlast it.
+        using var deadline = new CancellationTokenSource(OriginSettleTimeoutMs);
+        try
         {
-            var response = await origin.GetItemAsync(new GetItemRequest { TableName = Table, Key = Key(item) });
-            if ((response.Item is { Count: > 0 }) == present)
+            while (true)
             {
-                return;
-            }
+                var response = await origin.GetItemAsync(new GetItemRequest { TableName = Table, Key = Key(item) }, deadline.Token);
+                if ((response.Item is { Count: > 0 }) == present)
+                {
+                    return;
+                }
 
-            if (timer.ElapsedMilliseconds > OriginSettleTimeoutMs)
-            {
-                throw new InvalidOperationException(
-                    $"DynamoDB did not {(present ? "return" : "stop returning")} {item["id"].S} within {OriginSettleTimeoutMs} ms of the write");
+                await Task.Delay(10, deadline.Token);
             }
-
-            await Task.Delay(10);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(
+                $"DynamoDB did not {(present ? "return" : "stop returning")} {item["id"].S} within {OriginSettleTimeoutMs} ms of the write");
         }
     }
 }

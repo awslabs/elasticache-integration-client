@@ -13,15 +13,16 @@ namespace Amazon.ElastiCache.Integrations.LiveTests;
 /// <summary>
 /// The DynamoDB clients of a live run, created once because installing connects. <see cref="Origin"/>
 /// is a plain client that seeds and checks the table. <see cref="Cached"/> has ElastiCache
-/// Integrations installed and fails a GetItem, Query, Scan or BatchGetItem that reaches DynamoDB
-/// directly instead of through the cache.
+/// Integrations installed and fails a GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or
+/// BatchWriteItem that reaches DynamoDB directly instead of through the cache.
 /// </summary>
 public sealed class Clients : IAsyncLifetime
 {
     /// <summary>Operations the live cache serves. <see cref="Cached"/> fails one that reaches DynamoDB directly.</summary>
-    private static readonly HashSet<string> CachedOperations = ["GetItem", "Query", "Scan", "BatchGetItem"];
+    private static readonly HashSet<string> CachedOperations =
+        ["GetItem", "Query", "Scan", "BatchGetItem", "PutItem", "DeleteItem", "BatchWriteItem"];
 
-    private RefuseDirectReadsHandler? _originHandler;
+    private RefuseDirectRequestsHandler? _originHandler;
 
     public Settings Settings { get; private set; } = null!;
 
@@ -35,7 +36,7 @@ public sealed class Clients : IAsyncLifetime
         var credentials = DefaultAWSCredentialsIdentityResolver.GetCredentials();
         var region = RegionEndpoint.GetBySystemName(Settings.Region);
         Origin = new AmazonDynamoDBClient(credentials, region);
-        _originHandler = new RefuseDirectReadsHandler(new SocketsHttpHandler());
+        _originHandler = new RefuseDirectRequestsHandler(new SocketsHttpHandler());
 
         // The options copy the roots when the client opens, so this collection can go afterwards.
         X509Certificate2Collection? caCertificates = null;
@@ -84,9 +85,8 @@ public sealed class Clients : IAsyncLifetime
     /// <summary>
     /// The origin handler of <see cref="Cached"/>. The client sends a request through it only when the
     /// cache did not serve it, so a cached operation here means the client went to DynamoDB itself.
-    /// Writes still go through.
     /// </summary>
-    private sealed class RefuseDirectReadsHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    private sealed class RefuseDirectRequestsHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
