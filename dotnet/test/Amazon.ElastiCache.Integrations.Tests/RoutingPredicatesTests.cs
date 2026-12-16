@@ -83,6 +83,7 @@ public sealed class RoutingPredicatesTests
         {
             Assert.Equal(nameof(CacheEventSource.ReservedPredicateVariable), diagnostic.EventName);
             Assert.Equal(EventLevel.Warning, diagnostic.Level);
+            Assert.Equal("Ignoring predicate variable '{0}': reserved context name", diagnostic.Message);
             warned.Add(Assert.IsType<string>(Assert.Single(diagnostic.Payload!)));
         }
 
