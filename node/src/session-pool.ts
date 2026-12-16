@@ -81,11 +81,6 @@ export class ElastiCacheIntegrationsSessionPool {
     return best.isConnectionHealthy ? best : winner;
   }
 
-  /** Whether any session is still open. */
-  get isOpen(): boolean {
-    return this.sessions.some((session) => session.isOpen);
-  }
-
   /**
    * Destroy every session, then run the close callback once. Idempotent.
    *

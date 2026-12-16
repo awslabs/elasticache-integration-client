@@ -215,14 +215,4 @@ describe("ElastiCacheIntegrationsSessionPool", () => {
     expect(sessions[1]!.destroy).toHaveBeenCalledTimes(2);
     expect(closeCallback).toHaveBeenCalledOnce();
   });
-
-  it("stays open while any session is open", () => {
-    const sessions = [fakeSession({ isOpen: false }), fakeSession()];
-    const pool = new ElastiCacheIntegrationsSessionPool(sessions);
-
-    expect(pool.isOpen).toBe(true);
-
-    Object.assign(sessions[1]!, { isOpen: false });
-    expect(pool.isOpen).toBe(false);
-  });
 });
