@@ -536,6 +536,25 @@ class TestElastiCacheIntegrationsConnector:
         assert [request.body for request in self.cache.requests] == [b"first", b"second", b"third"]
         assert results == {"first": b"first", "second": b"second", "third": b"third"}
 
+    def test_admission_limiter_counts_requests_holding_a_slot_and_waiting_for_one(self):
+        limiter = _AdmissionLimiter(2)
+        assert (limiter.in_flight, limiter.is_saturated) == (0, False)
+        assert limiter.acquire(0)
+        assert (limiter.in_flight, limiter.is_saturated) == (1, False)
+        assert limiter.acquire(0)
+        assert (limiter.in_flight, limiter.is_saturated) == (2, True)
+
+        waiter = threading.Thread(target=limiter.acquire, args=(10,))
+        waiter.start()
+        assert self.wait_until(lambda: limiter.in_flight == 3)
+        limiter.release()  # The slot passes to the waiter, so the count drops by the waiter only.
+        waiter.join(2)
+        assert (limiter.in_flight, limiter.is_saturated) == (2, True)
+
+        limiter.release()
+        limiter.release()
+        assert (limiter.in_flight, limiter.is_saturated) == (0, False)
+
     def test_closing_admission_limiter_wakes_all_waiters(self):
         limiter = _AdmissionLimiter(1)
         assert limiter.acquire(0)
@@ -1111,6 +1130,12 @@ class TestElastiCacheIntegrationsConnector:
             with pytest.raises(ElastiCacheIntegrationsConnectionLost):
                 future.result(timeout=1)
         assert pending.resolve_async("1", b"late") is False  # map was cleared
+
+    def test_connector_reports_the_load_of_its_admission_limiter(self):
+        conn = ElastiCacheIntegrationsConnector("h", 1, tls=False, max_pending=1)
+        assert (conn.in_flight, conn.is_saturated) == (0, False)
+        assert conn._admission.acquire(0)
+        assert (conn.in_flight, conn.is_saturated) == (1, True)
 
     def test_max_pending_propagates_from_connector(self):
         """The connector passes its max_pending through to the pending queue."""

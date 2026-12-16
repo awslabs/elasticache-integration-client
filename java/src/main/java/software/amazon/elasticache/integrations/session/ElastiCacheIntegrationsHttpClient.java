@@ -31,7 +31,7 @@ final class ElastiCacheIntegrationsHttpClient implements SdkHttpClient {
 
     private static final String CLIENT_NAME = "java-cache";
 
-    private final ElastiCacheIntegrationsSession session;
+    private final ElastiCacheIntegrationsSessionPool pool;
     private final ElastiCacheIntegrationsRequestContext requestContext;
     private final SdkHttpClient originClient;
     private final boolean ownsOriginClient;
@@ -44,21 +44,27 @@ final class ElastiCacheIntegrationsHttpClient implements SdkHttpClient {
             ElastiCacheIntegrationsRequestContext requestContext,
             SdkHttpClient originClient,
             boolean ownsOriginClient) {
-        this(session, requestContext, originClient, ownsOriginClient, false, null);
+        this(
+                ElastiCacheIntegrationsSessionPool.of(session),
+                requestContext,
+                originClient,
+                ownsOriginClient,
+                false,
+                null);
     }
 
     /**
-     * Create a transport that also owns the session and token manager behind it. {@link #close()}
-     * closes the session, then the token manager, then the origin transport if it is owned.
+     * Create a transport that also owns the sessions and token manager behind it. {@link #close()}
+     * closes the sessions, then the token manager, then the origin transport if it is owned.
      */
     ElastiCacheIntegrationsHttpClient(
-            ElastiCacheIntegrationsSession session,
+            ElastiCacheIntegrationsSessionPool pool,
             ElastiCacheIntegrationsRequestContext requestContext,
             SdkHttpClient originClient,
             boolean ownsOriginClient,
             boolean ownsSession,
             ManagedIamAuthProvider ownedAuthProvider) {
-        this.session = session;
+        this.pool = pool;
         this.requestContext = requestContext;
         this.originClient = originClient;
         this.ownsOriginClient = ownsOriginClient;
@@ -97,6 +103,8 @@ final class ElastiCacheIntegrationsHttpClient implements SdkHttpClient {
                     cacheCancellation.cancel();
                 }
 
+                // The fallback and retry checks below look at the connection that served this request.
+                ElastiCacheIntegrationsSession session = pool.next();
                 ElastiCacheIntegrationsResponse cacheResponse;
                 try {
                     cacheResponse = session.request(capturedRequest, cacheCancellation);
@@ -175,7 +183,7 @@ final class ElastiCacheIntegrationsHttpClient implements SdkHttpClient {
         requestContext.clear();
         try {
             if (ownsSession) {
-                session.close();
+                pool.close();
             }
         } finally {
             try {

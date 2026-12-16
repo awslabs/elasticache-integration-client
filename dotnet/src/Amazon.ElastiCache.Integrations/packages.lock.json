@@ -69,6 +69,12 @@
         "type": "Transitive",
         "resolved": "8.0.0",
         "contentHash": "WTlRjL6KWIMr/pAaq3rYqh0TJlzpouaQ/W1eelssHgtlwHAH25jXTkUphTYx9HaIIf7XA6qs/0+YhtLEQRkJ+Q=="
+      },
+      "aws.developertoolkit.elasticache": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.Core": "[4.0.102.11, )"
+        }
       }
     }
   }

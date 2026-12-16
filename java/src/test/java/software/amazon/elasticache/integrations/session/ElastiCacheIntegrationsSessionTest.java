@@ -451,8 +451,14 @@ class ElastiCacheIntegrationsSessionTest {
         assertFalse(refresherThreadExists(), "a cache-refresher thread leaked from a failed open()");
     }
 
-    @Test
-    void reauthRefresherStartFailure_stopsConfigRefresherAndCleansUpConnector() {
+    // An Error, such as running out of native threads, must clean up the same way.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void reauthRefresherStartFailure_stopsConfigRefresherAndCleansUpConnector(boolean error) {
+        Throwable startFailure =
+                error
+                        ? new OutOfMemoryError("unable to create native thread")
+                        : new RuntimeException("reauth refresher start failed");
         List<ElastiCacheIntegrationsConnector> created = new ArrayList<>();
         Supplier<ElastiCacheIntegrationsConnector> connectorFactory =
                 () -> {
@@ -478,7 +484,10 @@ class ElastiCacheIntegrationsSessionTest {
                             return new Refresher(intervalSeconds, refreshOnce, name, 0, failureDelay) {
                                 @Override
                                 void start() {
-                                    throw new RuntimeException("reauth refresher start failed");
+                                    if (startFailure instanceof Error) {
+                                        throw (Error) startFailure;
+                                    }
+                                    throw (RuntimeException) startFailure;
                                 }
                             };
                         }
@@ -486,7 +495,8 @@ class ElastiCacheIntegrationsSessionTest {
                     }
                 };
 
-        assertThrows(RuntimeException.class, session::open);
+        Throwable thrown = assertThrows(Throwable.class, session::open);
+        assertSame(startFailure, thrown);
         assertEquals(ElastiCacheIntegrationsSession.State.CLOSED, session.getState());
         assertEquals(1, created.size());
         assertFalse(created.get(0).isReady());
@@ -594,6 +604,26 @@ class ElastiCacheIntegrationsSessionTest {
 
             assertEquals(200, response.getStatusCode());
             assertNotNull(response.getBody());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void sessionReportsTheLoadOfItsConnection() {
+        TestConnector connector = new TestConnector();
+        ElastiCacheIntegrationsSession session =
+                new ElastiCacheIntegrationsSession(connector, TEST_USER, TEST_TOKEN);
+        try {
+            assertEquals(0, session.inFlight());
+            assertFalse(session.isSaturated());
+
+            session.open();
+            connector.inFlight = 4;
+            connector.saturated = true;
+
+            assertEquals(4, session.inFlight());
+            assertTrue(session.isSaturated());
         } finally {
             session.close();
         }
@@ -1787,6 +1817,8 @@ class ElastiCacheIntegrationsSessionTest {
 
     private static class TestConnector extends ElastiCacheIntegrationsConnector {
         private volatile boolean dead;
+        private volatile int inFlight;
+        private volatile boolean saturated;
         private final boolean failConnect;
         private final String predicateExpression;
         private final AtomicInteger requestCount = new AtomicInteger();
@@ -1868,6 +1900,16 @@ class ElastiCacheIntegrationsSessionTest {
         @Override
         public boolean isReady() {
             return !dead;
+        }
+
+        @Override
+        public int inFlight() {
+            return inFlight;
+        }
+
+        @Override
+        public boolean isSaturated() {
+            return saturated;
         }
 
         @Override

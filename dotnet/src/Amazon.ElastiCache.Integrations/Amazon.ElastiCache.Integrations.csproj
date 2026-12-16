@@ -12,6 +12,10 @@
     <RepositoryUrl>https://github.com/awslabs/elasticache-integration-client</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <EnablePackageValidation>true</EnablePackageValidation>
+    <ToolkitRoot>../../vendor/developer-toolkit-elasticache</ToolkitRoot>
+    <!-- The toolkit is outside the solution and should use the same build configuration. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);IncludeToolkitAssembly</TargetsForTfmSpecificBuildOutput>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,7 +29,19 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Switch to the AWS.DeveloperToolkit.ElastiCache NuGet package when it is published. -->
+    <ProjectReference Include="$(ToolkitRoot)/dotnet/src/AWS.DeveloperToolkit.ElastiCache/AWS.DeveloperToolkit.ElastiCache.csproj" PrivateAssets="all" />
+    <None Include="$(ToolkitRoot)/LICENSE;$(ToolkitRoot)/NOTICE" Pack="true" PackagePath="licenses/developer-toolkit-elasticache/" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="../../README.md;../../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>
+
+  <Target Name="IncludeToolkitAssembly" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'AWS.DeveloperToolkit.ElastiCache.dll'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

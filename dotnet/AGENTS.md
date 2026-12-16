@@ -10,6 +10,7 @@
 - `Amazon.ElastiCache.Integrations.sln` contains the library and test projects.
 - `src/Amazon.ElastiCache.Integrations/` contains the SDK integration and cache runtime.
 - `test/Amazon.ElastiCache.Integrations.Tests/` contains hermetic SDK and cache tests. The `Category=alignment` tests read the shared protocol and SDK request fixtures.
+- `vendor/developer-toolkit-elasticache/` contains the pinned IAM toolkit submodule. From `dotnet/`, run `git submodule update --init -- vendor/developer-toolkit-elasticache` before restoring or building.
 
 ## Validation
 
