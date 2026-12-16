@@ -1191,6 +1191,15 @@ class ElastiCacheIntegrationsConnectorIntegrationTest {
         assertEquals(expected, pending.size());
     }
 
+    private static void awaitInFlight(ElastiCacheIntegrationsConnector conn, int expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (conn.inFlight() != expected && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertEquals(expected, conn.inFlight());
+    }
+
     private static void awaitDead(ElastiCacheIntegrationsConnector conn) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
         while (!conn.isDead() && System.nanoTime() < deadline) {
@@ -1361,6 +1370,49 @@ class ElastiCacheIntegrationsConnectorIntegrationTest {
             assertEquals(
                     "second", new String(second.get(1, TimeUnit.SECONDS).getBody(), StandardCharsets.UTF_8));
             assertEquals(2, cache.getRequests().size());
+        } finally {
+            executor.shutdownNow();
+            conn.close();
+        }
+    }
+
+    @Test
+    void inFlightCountsRequestsHoldingASlotAndRequestsWaitingForOne() throws Exception {
+        AtomicInteger sequence = new AtomicInteger();
+        CountDownLatch firstRequestReceived = new CountDownLatch(1);
+        cache.setReplyFunction(
+                request -> {
+                    if (sequence.getAndIncrement() == 0) {
+                        firstRequestReceived.countDown();
+                        return Reply.requestId(42);
+                    }
+                    return Reply.ok(200, Collections.emptyMap(), request.getBody());
+                });
+
+        ElastiCacheIntegrationsConnector conn =
+                new ElastiCacheIntegrationsConnector(
+                        "localhost", server.getPort(), clientSslContext, 5000, 2000, 1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            conn.connectAndAuthenticate(TEST_USER, TEST_TOKEN);
+            assertEquals(0, conn.inFlight());
+            assertFalse(conn.isSaturated());
+
+            Future<ElastiCacheIntegrationsResponse> first =
+                    executor.submit(() -> conn.request(testRequest("first")));
+            assertTrue(firstRequestReceived.await(1, TimeUnit.SECONDS));
+            assertEquals(1, conn.inFlight());
+            assertTrue(conn.isSaturated());
+
+            Future<ElastiCacheIntegrationsResponse> second =
+                    executor.submit(() -> conn.request(testRequest("second")));
+            awaitInFlight(conn, 2);
+
+            server.sendPush(responsePush(42, responseValue("first")));
+            first.get(1, TimeUnit.SECONDS);
+            second.get(1, TimeUnit.SECONDS);
+            awaitInFlight(conn, 0);
+            assertFalse(conn.isSaturated());
         } finally {
             executor.shutdownNow();
             conn.close();

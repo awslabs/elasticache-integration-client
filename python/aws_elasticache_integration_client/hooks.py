@@ -51,7 +51,7 @@ from aws_elasticache_integration_client.models import (
     ElastiCacheIntegrationsResponse,
     RequestMetadata,
 )
-from aws_elasticache_integration_client.session import ElastiCacheIntegrationsSession
+from aws_elasticache_integration_client.session_pool import ElastiCacheIntegrationsSessionPool
 
 from botocore.awsrequest import AWSPreparedRequest, AWSResponse
 from botocore.client import BaseClient
@@ -181,11 +181,11 @@ class PendingInstallation:
         if error is not None and error is not cause:
             raise error from cause
 
-    def attach(self, session: ElastiCacheIntegrationsSession) -> None:
+    def attach(self, pool: ElastiCacheIntegrationsSessionPool) -> None:
         with _INSTALL_LOCK:
             self._check_open()
             self._handle = ElastiCacheIntegrationsHandle(
-                self._sdk_client, session, sdk_close=self._sdk_close
+                self._sdk_client, pool, sdk_close=self._sdk_close
             )
 
     def release(self) -> None:
@@ -224,12 +224,12 @@ class ElastiCacheIntegrationsHandle:
     def __init__(
         self,
         sdk_client: BaseClient,
-        session: ElastiCacheIntegrationsSession,
+        pool: ElastiCacheIntegrationsSessionPool,
         *,
         sdk_close: Callable[[], None] | None = None,
     ) -> None:
         self._sdk_client = sdk_client
-        self._session = session
+        self._pool = pool
         self._closing = False
         self._sdk_close = sdk_client.close if sdk_close is None else sdk_close
         sdk_client.meta.events.register(_BEFORE_SEND, self._handle, unique_id=_UNIQUE_ID)
@@ -239,7 +239,7 @@ class ElastiCacheIntegrationsHandle:
         setattr(sdk_client, _HANDLE_ATTRIBUTE, self)
 
     def _close(self) -> None:
-        """Replaces sdk_client.close: detach ElastiCacheIntegrations, close the session, then the client itself.
+        """Replaces sdk_client.close: detach ElastiCacheIntegrations, close the pool, then the client itself.
 
         boto3's close() does not touch the event emitter, so the handler must be
         unregistered here; otherwise it keeps firing (and warning) on a client
@@ -253,7 +253,7 @@ class ElastiCacheIntegrationsHandle:
             try:
                 self._sdk_client.meta.events.unregister(_BEFORE_SEND, unique_id=_UNIQUE_ID)
             finally:
-                self._session.close()
+                self._pool.close()
         finally:
             try:
                 self._sdk_close()
@@ -291,8 +291,10 @@ class ElastiCacheIntegrationsHandle:
             logger.debug("Streaming request body; passing through to the service")
             return None
 
+        # Every decision below reads this session, the one that served the request.
+        session = self._pool.next()
         try:
-            response = self._session.request(http_request)
+            response = session.request(http_request)
             if response is None:
                 logger.debug(
                     "ElastiCacheIntegrations declined %s; passing through to the service",
@@ -302,14 +304,14 @@ class ElastiCacheIntegrationsHandle:
             return _cache_to_aws_response(request.url, response)
         except ElastiCacheIntegrationsError as exc:
             if isinstance(exc, ElastiCacheIntegrationsRequestNotSent):
-                if self._session.is_open:
+                if session.is_open:
                     return None
                 raise
             # A request failed by close() is not retried: the client is shutting down.
-            if not self._session.is_open:
+            if not session.is_open:
                 raise
             if isinstance(exc, ElastiCacheIntegrationsRejectedError):
-                if exc.code in _RETRYABLE_CODES and self._session.is_connection_healthy:
+                if exc.code in _RETRYABLE_CODES and session.is_connection_healthy:
                     raise ElastiCacheIntegrationsOriginError(endpoint_url=request.url) from exc
                 raise
             # Let the SDK retry. The retry goes through the cache again, waits briefly for a

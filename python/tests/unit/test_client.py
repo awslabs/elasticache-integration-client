@@ -128,17 +128,20 @@ def test_client_refuses_a_concurrent_install_before_opening_a_second_session(mon
     sdk_client.close()
 
 
-def test_client_close_during_startup_rejects_install_and_allows_reinstall(monkeypatch):
+@pytest.mark.parametrize("pool_size", [1, 3])
+def test_client_close_during_startup_rejects_install_and_allows_reinstall(monkeypatch, pool_size):
     _, auth_provider = _patch_common(monkeypatch)
-    started = threading.Event()
+    started = threading.Barrier(pool_size + 1)
     finish = threading.Event()
-    interrupted_session = MagicMock()
+    interrupted_sessions = [MagicMock() for _ in range(pool_size)]
+    pending_sessions = iter(interrupted_sessions)
     next_session = MagicMock()
 
     def build_session(*args, **kwargs):
-        started.set()
+        session = next(pending_sessions)
+        started.wait(timeout=5)
         assert finish.wait(timeout=5)
-        return interrupted_session
+        return session
 
     session_builder = MagicMock(side_effect=build_session)
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", session_builder)
@@ -146,9 +149,15 @@ def test_client_close_during_startup_rejects_install_and_allows_reinstall(monkey
     sdk_close = sdk_client.close
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        first = executor.submit(_call, sdk_client)
+        first = executor.submit(
+            _call,
+            sdk_client,
+            client_configuration=ElastiCacheIntegrationsClientConfiguration(
+                connection_pool_size=pool_size
+            ),
+        )
         try:
-            assert started.wait(timeout=5)
+            started.wait(timeout=5)
             sdk_client.close()
             sdk_close.assert_called_once()
 
@@ -161,7 +170,8 @@ def test_client_close_during_startup_rejects_install_and_allows_reinstall(monkey
         with pytest.raises(ElastiCacheIntegrationsConnectionError, match="closed during install"):
             first.result(timeout=5)
 
-    interrupted_session.close.assert_called_once()
+    for session in interrupted_sessions:
+        session.close.assert_called_once()
     auth_provider.close.assert_called_once()
     sdk_client.meta.events.register.assert_called_once()
     with pytest.raises(ElastiCacheIntegrationsConfigError, match="already has"):
@@ -248,7 +258,7 @@ def test_client_closes_the_session_when_installing_the_hook_fails(monkeypatch):
         _call(_sdk_client())
 
     session.close.assert_called_once()
-    auth_provider.close.assert_called()
+    auth_provider.close.assert_called_once()
 
 
 def test_client_keeps_the_supplied_client_open_when_bringup_fails(monkeypatch):
@@ -330,18 +340,30 @@ def test_client_rejects_an_unsigned_client(monkeypatch):
         _call(unsigned)
 
 
-def test_client_gives_session_ownership_of_managed_auth(monkeypatch):
+def test_closing_the_client_closes_the_shared_auth_provider_once_after_every_session(
+    monkeypatch,
+):
     _, auth_provider = _patch_common(monkeypatch)
-    built: dict = {}
-    monkeypatch.setattr(
-        client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
+    events: list[str] = []
+
+    def build_session(*args, **kwargs):
+        session = MagicMock()
+        session.close.side_effect = lambda: events.append("session")
+        return session
+
+    auth_provider.close.side_effect = lambda: events.append("auth")
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
+    sdk_client = _sdk_client()
+
+    _call(
+        sdk_client,
+        client_configuration=ElastiCacheIntegrationsClientConfiguration(connection_pool_size=3),
     )
-    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    sdk_client.close()
+    assert events == ["session", "session", "session", "auth"]
 
-    _call(_sdk_client())
-
-    built["close_callback"]()
-    auth_provider.close.assert_called_once()
+    sdk_client.close()
+    assert events.count("auth") == 1
 
 
 @pytest.mark.parametrize(
@@ -650,3 +672,16 @@ class TestClientCredentialsContract:
         ) - datetime.timedelta(minutes=1)
         assert credentials.get_frozen_credentials().access_key == "ASIAROTATED2"
         assert sts_calls["n"] == 2
+
+
+def test_connection_pool_size_defaults_to_1():
+    assert ElastiCacheIntegrationsClientConfiguration().connection_pool_size == 1
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, 4.0, float("nan"), "4", None])
+def test_client_configuration_rejects_unusable_connection_pool_size(bad):
+    with pytest.raises(
+        ElastiCacheIntegrationsConfigError,
+        match="connection_pool_size must be a whole number of at least 1",
+    ):
+        ElastiCacheIntegrationsClientConfiguration(connection_pool_size=bad)

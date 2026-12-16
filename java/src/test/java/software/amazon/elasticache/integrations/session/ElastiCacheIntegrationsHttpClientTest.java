@@ -19,6 +19,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -182,6 +183,37 @@ class ElastiCacheIntegrationsHttpClientTest {
                         () -> client.prepareRequest(signedRequest()).call());
 
         assertSame(session.failure, failure);
+        assertEquals(0, origin.prepareCount.get());
+    }
+
+    @Test
+    void theSessionThatServedTheRequestDecidesWhetherAFailureIsRetryable() {
+        // The pool prefers the healthy session, so `served` takes the request. It is closed, so the
+        // failure is not retried, even though `other` is open and would call it retryable.
+        StubSession other = new StubSession();
+        other.healthy = false;
+        StubSession served = new StubSession();
+        served.open = false;
+        served.failure = new ElastiCacheIntegrationsConnectionLost("connection closed");
+        RecordingHttpClient origin = new RecordingHttpClient();
+        ElastiCacheIntegrationsRequestContext context = new ElastiCacheIntegrationsRequestContext();
+        prepare(context, "UpdateItem");
+        ElastiCacheIntegrationsHttpClient client =
+                new ElastiCacheIntegrationsHttpClient(
+                        new ElastiCacheIntegrationsSessionPool(Arrays.asList(other, served)),
+                        context,
+                        origin,
+                        false,
+                        false,
+                        null);
+
+        ElastiCacheIntegrationsConnectionLost failure =
+                assertThrows(
+                        ElastiCacheIntegrationsConnectionLost.class,
+                        () -> client.prepareRequest(signedRequest()).call());
+
+        assertSame(served.failure, failure);
+        assertEquals(0, other.requestCount.get());
         assertEquals(0, origin.prepareCount.get());
     }
 

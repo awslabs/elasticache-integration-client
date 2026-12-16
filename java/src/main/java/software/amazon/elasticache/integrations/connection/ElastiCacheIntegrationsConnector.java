@@ -24,6 +24,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -703,6 +704,24 @@ public class ElastiCacheIntegrationsConnector implements Closeable {
     }
 
     /**
+     * Count the requests sent on this connection and waiting for capacity on it.
+     *
+     * @return the number of requests that hold a slot plus the number waiting for one
+     */
+    public int inFlight() {
+        return admission.inFlight();
+    }
+
+    /**
+     * Check whether every slot of this connection is taken, so the next request would have to wait.
+     *
+     * @return true when this connection has no free capacity
+     */
+    public boolean isSaturated() {
+        return admission.isSaturated();
+    }
+
+    /**
      * Check if the connection is fully ready for requests (reader thread running).
      *
      * @return true when the connector is connected and its reader thread has started
@@ -1010,27 +1029,44 @@ public class ElastiCacheIntegrationsConnector implements Closeable {
     private static final class AdmissionLimiter {
         private final ReentrantLock lock = new ReentrantLock(true);
         private final Condition capacityAvailable = lock.newCondition();
-        private int available;
+        private final int capacity;
+        // Changed only under the lock, and read without it by inFlight and isSaturated.
+        private final AtomicInteger available;
+        private final AtomicInteger waiting = new AtomicInteger();
         private boolean closed;
 
         private AdmissionLimiter(int capacity) {
-            available = capacity;
+            this.capacity = capacity;
+            available = new AtomicInteger(capacity);
+        }
+
+        private int inFlight() {
+            return capacity - available.get() + waiting.get();
+        }
+
+        private boolean isSaturated() {
+            return available.get() == 0;
         }
 
         private boolean acquire(long timeout, TimeUnit unit) throws InterruptedException {
             long remainingNanos = unit.toNanos(timeout);
             lock.lockInterruptibly();
             try {
-                while (available == 0 && !closed) {
+                while (available.get() == 0 && !closed) {
                     if (remainingNanos <= 0) {
                         return false;
                     }
-                    remainingNanos = capacityAvailable.awaitNanos(remainingNanos);
+                    waiting.incrementAndGet();
+                    try {
+                        remainingNanos = capacityAvailable.awaitNanos(remainingNanos);
+                    } finally {
+                        waiting.decrementAndGet();
+                    }
                 }
                 if (closed) {
                     throw new ElastiCacheIntegrationsConnectionLost("Connection is closed");
                 }
-                available--;
+                available.decrementAndGet();
                 return true;
             } finally {
                 lock.unlock();
@@ -1043,7 +1079,7 @@ public class ElastiCacheIntegrationsConnector implements Closeable {
                 if (closed) {
                     return;
                 }
-                available++;
+                available.incrementAndGet();
                 capacityAvailable.signal();
             } finally {
                 lock.unlock();

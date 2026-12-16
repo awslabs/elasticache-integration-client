@@ -532,6 +532,40 @@ describe("ElastiCacheIntegrationsConnector", () => {
     await connector.close();
   });
 
+  it("serves replies that arrived while the event loop was blocked", async () => {
+    const cache = await startCache({
+      responseFn: ({ body }) => {
+        if (body.toString() === "second") {
+          // The mock writes the reply before this callback, which runs before the client reads it.
+          process.nextTick(() => {
+            const end = performance.now() + 300;
+            while (performance.now() < end) {
+              // Simulate synchronous application work past the request timeout.
+            }
+          });
+        }
+        return Reply.ok(200, "content-type:application/octet-stream", body);
+      },
+    });
+    const connector = new ElastiCacheIntegrationsConnector(cache.host, cache.port!, {
+      tls: false,
+      requestTimeout: 100,
+    });
+    await connector.connect();
+
+    try {
+      const bodies = await Promise.all(
+        ["first", "second"].map(async (body) => {
+          const reply = await connector.execute("aws.request", ...requestArgs(body));
+          return (reply as unknown[])[2];
+        }),
+      );
+      expect(bodies).toEqual([Buffer.from("first"), Buffer.from("second")]);
+    } finally {
+      await connector.close();
+    }
+  });
+
   it("resolves a later FIFO response before the deferred request push", async () => {
     let requestCount = 0;
     const cache = await startCache({
