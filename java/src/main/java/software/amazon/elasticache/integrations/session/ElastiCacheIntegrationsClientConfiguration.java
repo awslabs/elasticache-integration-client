@@ -263,9 +263,9 @@ public final class ElastiCacheIntegrationsClientConfiguration {
         }
 
         /**
-         * Set how many connections to the cache the client opens (default: 32). Requests are spread
-         * across the connections that are healthy, and each connection reconnects on its own. Each
-         * connection allows 100 requests in flight. Must be positive.
+         * Set how many connections to the cache the client opens (default: 32). Each connection
+         * reconnects, refreshes its cache policy and signs in on its own, and allows 100 requests in
+         * flight. A request takes the less busy of two connections picked at random. Must be positive.
          *
          * @param connectionPoolSize the number of connections
          * @return this builder

@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.elasticache.integrations.auth.AuthCredentials;
 import software.amazon.elasticache.integrations.connection.ElastiCacheIntegrationsConnector;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsAuthError;
+import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConnectionError;
 
 class ElastiCacheIntegrationsSessionPoolTest {
 
@@ -222,6 +224,28 @@ class ElastiCacheIntegrationsSessionPoolTest {
             assertTrue(session.closeCount.get() > 0);
         }
         assertFalse(pool.isOpen());
+    }
+
+    @Test
+    void interruptWhileOpeningClosesEverySessionAndKeepsTheInterrupt() {
+        // The caller is interrupted while it waits for the openers, and one opener is still busy.
+        CountDownLatch release = new CountDownLatch(1);
+        List<FakeSession> sessions = sessions(3);
+        sessions.get(2).onOpen = () -> release.await(5, TimeUnit.SECONDS);
+        ElastiCacheIntegrationsSessionPool pool = new ElastiCacheIntegrationsSessionPool(sessions);
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(ElastiCacheIntegrationsConnectionError.class, pool::open);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+            release.countDown();
+        }
+
+        for (FakeSession session : sessions) {
+            assertTrue(session.closeCount.get() > 0);
+        }
     }
 
     @Test
