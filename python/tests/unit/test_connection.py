@@ -24,6 +24,7 @@ from unittest import mock
 
 import pytest
 
+from aws_elasticache_integration_client import connection as connection_module
 from aws_elasticache_integration_client.connection import (
     ElastiCacheIntegrationsConnector,
     _AdmissionLimiter,
@@ -40,7 +41,7 @@ from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsTimeoutError,
 )
 from aws_elasticache_integration_client.protocol import PUSH_KIND_RESPONSE
-from aws_elasticache_integration_client.resp import RespError, RespPush, RespValue
+from aws_elasticache_integration_client.resp import RespError, RespPush, RespValue, decode_resp
 from tests.mock import MockCache, Reply
 
 
@@ -959,6 +960,52 @@ class TestElastiCacheIntegrationsConnector:
 
         with pytest.raises(ElastiCacheIntegrationsProtocolError, match="maximum response size"):
             asyncio.run(scenario())
+
+    def test_reader_stops_reading_a_declared_length_over_the_cap(self):
+        """A length header may promise far more than the cap, and the cap must hold while the body
+        streams in: the reader stops after about max_response_size bytes, even though the decoder
+        is not called again until the declared end is buffered. Internals: _SocketReader."""
+
+        class EndlessStream:
+            reads = 0
+
+            async def read(self, n: int) -> bytes:
+                self.reads += 1
+                if self.reads > 100:
+                    return b""  # End of stream, so a reader without the cap fails, not hangs.
+                return b"$9999999999\r\n" if self.reads == 1 else b"x" * n
+
+        async def scenario() -> int:
+            stream = EndlessStream()
+            reader = _SocketReader(stream, read_size=64, max_response_size=1024)  # type: ignore[arg-type]
+            with pytest.raises(ElastiCacheIntegrationsProtocolError, match="maximum response size"):
+                await reader.read_frame()
+            return stream.reads
+
+        # 1,024 bytes at 64 per read is 16 reads, one more for the header, and one that crosses.
+        assert asyncio.run(scenario()) <= 18
+
+    def test_reader_decodes_a_large_frame_when_its_last_byte_arrives(self):
+        """Once a bulk string's length is known, the reader decodes again only when that many
+        bytes are buffered, not after every read. Internals: _SocketReader on an in-memory
+        stream, with decode_resp counted."""
+        body = b"a" * 100_000
+        frame = b"$100000\r\n" + body + b"\r\n"
+
+        async def scenario() -> tuple[RespValue, int]:
+            stream = asyncio.StreamReader()
+            reader = _SocketReader(stream, read_size=1000)
+            stream.feed_data(frame)
+            stream.feed_eof()
+            with mock.patch.object(connection_module, "decode_resp", wraps=decode_resp) as decode:
+                return await reader.read_frame(), decode.call_count
+
+        value, attempts = asyncio.run(scenario())
+
+        assert value == body
+        # An empty buffer, then the first read, which reports where the frame ends, then the read
+        # that completes it.
+        assert attempts == 3
 
     def test_reader_accepts_a_frame_exactly_at_the_cap(self):
         """The cap counts the whole frame including its header and CRLFs, and a frame of exactly
