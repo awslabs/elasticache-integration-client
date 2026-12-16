@@ -9,7 +9,11 @@ format correctly.
 """
 
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+import celpy
 import pytest
 
 from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConfigUnevaluable
@@ -17,6 +21,7 @@ from aws_elasticache_integration_client.models import (
     ElastiCacheIntegrationsRequest,
     RequestMetadata,
 )
+from aws_elasticache_integration_client import predicates as predicates_module
 from aws_elasticache_integration_client.predicates import (
     _CONTEXT_NAMES,
     _build_context,
@@ -52,6 +57,44 @@ def test_missing_or_empty_predicates_compile_to_empty():
     assert compile_predicates(None) == []
     assert compile_predicates({}) == []
     assert compile_predicates({"predicates": []}) == []
+
+
+def test_compiling_does_not_build_a_new_cel_environment(monkeypatch):
+    """Sessions compile on parallel threads, and each new environment can build a parser."""
+
+    def fail(*args, **kwargs):
+        raise AssertionError("compile_predicates built a CEL environment")
+
+    monkeypatch.setattr(celpy, "Environment", fail)
+    predicates = compile_predicates({"predicates": [{"expr": 'operation == "GetItem"'}]})
+    assert should_route_to_cache(predicates, _request(operation="GetItem"))
+    assert not should_route_to_cache(predicates, _request(operation="PutItem"))
+
+
+def test_compiles_on_the_shared_environment_never_overlap(monkeypatch):
+    """CELParser.parse keeps its text on the environment, so overlapping compiles could mix it up."""
+    config = {"predicates": [{"expr": 'operation == "GetItem"'}]}
+    real_compile = predicates_module._ENVIRONMENT.compile
+    guard = threading.Lock()
+    state = {"active": 0, "overlaps": 0}
+
+    def slow_compile(text):
+        with guard:
+            state["active"] += 1
+            state["overlaps"] += state["active"] > 1
+        time.sleep(0.005)
+        try:
+            return real_compile(text)
+        finally:
+            with guard:
+                state["active"] -= 1
+
+    monkeypatch.setattr(predicates_module._ENVIRONMENT, "compile", slow_compile)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        compiled = list(pool.map(lambda _: compile_predicates(config), range(16)))
+
+    assert state["overlaps"] == 0
+    assert all(should_route_to_cache(p, _request(operation="GetItem")) for p in compiled)
 
 
 @pytest.mark.parametrize("value", ["nope", {"expr": "true"}, None])

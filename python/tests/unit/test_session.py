@@ -785,6 +785,19 @@ def test_request_not_sent_raises_cache_unavailable_only_in_strict_mode(fallback_
     session.close()
 
 
+def test_session_reports_the_load_of_its_connection():
+    connector = mock_connector()
+    session = ElastiCacheIntegrationsSession(lambda: connector)
+    connector.in_flight = 4
+    connector.is_saturated = True
+
+    assert (session.in_flight, session.is_saturated) == (4, True)
+
+    with mock.patch.object(session._connection_manager, "_connector", None):
+        assert (session.in_flight, session.is_saturated) == (0, False)
+    session.close()
+
+
 def test_request_after_close_is_rejected_before_connector_use():
     connector = mock_connector()
     session = ElastiCacheIntegrationsSession(lambda: connector)
