@@ -34,6 +34,7 @@ import {
   cacheRequestHandler,
 } from "../../src/middleware.js";
 import { ElastiCacheIntegrationsSession } from "../../src/session.js";
+import { ElastiCacheIntegrationsSessionPool } from "../../src/session-pool.js";
 import type { ElastiCacheIntegrationsConnector } from "../../src/connection.js";
 
 const request = (body?: unknown) =>
@@ -60,6 +61,10 @@ function fakeSession(
   } as ElastiCacheIntegrationsSession;
 }
 
+function poolOf(...sessions: ElastiCacheIntegrationsSession[]): ElastiCacheIntegrationsSessionPool {
+  return new ElastiCacheIntegrationsSessionPool(sessions);
+}
+
 function fakeRequestHandler() {
   return { handle: vi.fn(async () => ({ response: new HttpResponse({ statusCode: 200 }) })) };
 }
@@ -75,7 +80,7 @@ function cacheMiddleware(service: string, session: ElastiCacheIntegrationsSessio
       const origin = {
         handle: (request: HttpRequest) => next({ ...args, request }) as never,
       };
-      const handler = cacheRequestHandler(origin, session, routed);
+      const handler = cacheRequestHandler(origin, poolOf(session), routed);
       const middleware = routeMiddleware<object, object>(service, routed);
       return middleware(
         (forwarded) => handler.handle(forwarded.request as HttpRequest, options),
@@ -246,7 +251,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       config: { requestHandler: fakeRequestHandler() },
       destroy: vi.fn(() => order.push("sdk")),
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(session), "svc");
 
     sdkClient.destroy();
     sdkClient.destroy();
@@ -266,7 +271,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       config: { requestHandler: fakeRequestHandler() },
       destroy: originalDestroy,
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(session), "svc");
     await Promise.all(
       Array.from({ length: 32 }, () => Promise.resolve().then(() => sdkClient.destroy())),
     );
@@ -286,11 +291,11 @@ describe("ElastiCacheIntegrationsHandle", () => {
     const firstSession = fakeSession();
     const secondSession = fakeSession();
 
-    new ElastiCacheIntegrationsHandle(sdkClient, firstSession, "svc");
+    new ElastiCacheIntegrationsHandle(sdkClient, poolOf(firstSession), "svc");
     sdkClient.destroy();
     expect(sdkClient.destroy).toBe(originalDestroy);
 
-    new ElastiCacheIntegrationsHandle(sdkClient, secondSession, "svc");
+    new ElastiCacheIntegrationsHandle(sdkClient, poolOf(secondSession), "svc");
     sdkClient.destroy();
 
     expect(secondSession.destroy).toHaveBeenCalledOnce();
@@ -306,7 +311,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       config: { requestHandler: fakeRequestHandler() },
       destroy: originalDestroy,
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(session), "svc");
 
     handle.shutdown();
     handle.shutdown();
@@ -325,7 +330,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       destroy: vi.fn(),
       handlers: new Map([["GetItemCommand", () => undefined]]),
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, fakeSession(), "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(fakeSession()), "svc");
     sdkClient.handlers = new Map([["GetItemCommand", () => undefined]]);
 
     handle.shutdown();
@@ -345,7 +350,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       config: { requestHandler: sharedHandler as object },
       destroy: vi.fn(),
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, fakeSession(), "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(fakeSession()), "svc");
     const wrapped = sdkClient.config.requestHandler as typeof sharedHandler;
 
     expect(wrapped).not.toBe(sharedHandler);
@@ -368,7 +373,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       config: { requestHandler: fakeRequestHandler() as object },
       destroy: vi.fn(),
     };
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, fakeSession(), "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(fakeSession()), "svc");
     const replacement = fakeRequestHandler();
     sdkClient.config.requestHandler = replacement;
 
@@ -399,7 +404,7 @@ describe("ElastiCacheIntegrationsHandle", () => {
       destroy: vi.fn(),
     };
 
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, fakeSession(), "svc");
+    const handle = new ElastiCacheIntegrationsHandle(sdkClient, poolOf(fakeSession()), "svc");
     expect(Reflect.get(sdkClient, handleKey)).toBe(handle);
     expect(() => new otherCopy.PendingInstallation(sdkClient)).toThrow("install once per client");
 
@@ -1015,7 +1020,7 @@ describe("elastiCacheIntegrations middleware", () => {
     });
     const routed = new WeakMap<object, ElastiCacheIntegrationsRequest>();
     installCacheMiddleware({ middlewareStack: clientStack }, "svc", routed);
-    const requestHandler = cacheRequestHandler({ handle: origin }, session, routed);
+    const requestHandler = cacheRequestHandler({ handle: origin }, poolOf(session), routed);
     const stack = clientStack.concat(commandStack);
 
     // The SDK's terminal step: hand the request and the call's options to the request handler.
@@ -1031,5 +1036,71 @@ describe("elastiCacheIntegrations middleware", () => {
     expect(origin).not.toHaveBeenCalled();
     expect(result.output).toEqual({ value: "cached" });
     expect(finalize).toHaveBeenCalledOnce();
+  });
+});
+
+describe("a pool of sessions", () => {
+  const rejected = (code: string) =>
+    new ElastiCacheIntegrationsRejectedError(code, "outcome unknown");
+
+  /** Send one request through the cache step, as the SDK does, with `origin` as the fallback. */
+  async function send(pool: ElastiCacheIntegrationsSessionPool) {
+    const origin = vi.fn(async () => ({ response: new HttpResponse({ statusCode: 200 }) }));
+    const routed = new WeakMap<object, ElastiCacheIntegrationsRequest>();
+    const handler = cacheRequestHandler({ handle: origin }, pool, routed);
+    const middleware = routeMiddleware<object, object>("svc", routed);
+    const args = { input: {}, request: request() };
+    return middleware((forwarded) => handler.handle(forwarded.request as HttpRequest, {}), {
+      commandName: "GetItemCommand",
+    } as never)(args as never);
+  }
+
+  it("lets the session that served the request decide whether a rejected error is retryable", async () => {
+    const serving = fakeSession({
+      isConnectionHealthy: true,
+      request: vi.fn(async () => {
+        throw rejected("ORIGIN_ERROR");
+      }),
+    });
+    const other = fakeSession({ isConnectionHealthy: false });
+    const pool = new ElastiCacheIntegrationsSessionPool([other, serving]);
+
+    await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsOriginError);
+  });
+
+  it("lets the session that served the request decide whether the client is shutting down", async () => {
+    const closed = fakeSession({
+      isOpen: false,
+      isConnectionHealthy: false,
+      request: vi.fn(async () => {
+        throw new ElastiCacheIntegrationsRequestNotSent("closed");
+      }),
+    });
+    const open = fakeSession({ isOpen: true, isConnectionHealthy: false });
+    // The pool prefers a healthy session, so the one reporting healthy serves.
+    Object.defineProperty(closed, "isConnectionHealthy", { value: true });
+    const pool = new ElastiCacheIntegrationsSessionPool([open, closed]);
+
+    await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsRequestNotSent);
+  });
+
+  it("keeps the other sessions unchanged when a request fails on one", async () => {
+    const failing = fakeSession({
+      request: vi.fn(async () => {
+        throw new ElastiCacheIntegrationsTimeoutError("timed out");
+      }),
+    });
+    const healthy = fakeSession({ isConnectionHealthy: false });
+    const pool = new ElastiCacheIntegrationsSessionPool([failing, healthy]);
+
+    await expect(send(pool)).rejects.toBeInstanceOf(ElastiCacheIntegrationsTimeoutError);
+    // The pool prefers a healthy session, so the failed one stops serving.
+    Object.defineProperty(healthy, "isConnectionHealthy", { value: true });
+    Object.defineProperty(failing, "isConnectionHealthy", { value: false });
+    await expect(send(pool)).resolves.toMatchObject({ response: expect.any(HttpResponse) });
+
+    expect(healthy.request).toHaveBeenCalledOnce();
+    expect(healthy.isConnectionHealthy).toBe(true);
+    expect(healthy.isOpen).toBe(true);
   });
 });
