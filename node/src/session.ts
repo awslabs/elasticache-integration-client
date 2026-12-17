@@ -15,7 +15,7 @@
  * to ElastiCacheIntegrations. The middleware passes predicate declines and requests that were
  * never sent through to origin, and makes dropped-connection and timeout failures SDK-retryable.
  *
- * Each active connection owns background refreshers for resolved config and
+ * The session owns background refreshers for resolved config and
  * authentication. Config refresh failures keep the last known-good state.
  * Once the staleness window passes with no config confirmed by the server, the
  * config is no longer trusted: the connection is dropped so a new one
@@ -347,10 +347,28 @@ export class ElastiCacheIntegrationsSession {
         if (this.state !== "created") {
           throw new ElastiCacheIntegrationsConnectionError("Session closed during open()");
         }
+        const configRefresher = new Refresher(
+          initialized.config.refreshInterval,
+          () => this.refreshOnce(),
+          { jitter: this.reconnectPolicy.jitter },
+        );
+        const reauthRefresher = new Refresher(
+          this.reconnectPolicy.authRefreshIntervalMs / 1_000,
+          () => this.reauthenticateOnce(),
+          {
+            jitter: this.reconnectPolicy.jitter,
+            name: "aws-elasticache-integration-client-reauth",
+            failureDelayMs: (failures) => this.delayFor(failures),
+          },
+        );
         this.publishConnection(candidate, initialized);
         this.candidate = undefined;
         this.state = "open";
         this.connection = "alive";
+        this.configRefresher = configRefresher;
+        this.reauthRefresher = reauthRefresher;
+        configRefresher.start();
+        reauthRefresher.start();
         return;
       } catch (error) {
         lastFailure = error;
@@ -414,17 +432,12 @@ export class ElastiCacheIntegrationsSession {
         }
         return;
       }
-      this.refreshFailed(error, connector, refresher);
+      this.refreshFailed(error, connector);
       return;
     }
 
     // Ignore a reply from a connector that was replaced while refresh was in flight.
-    if (
-      this.state !== "open" ||
-      this.connection !== "alive" ||
-      this.connector !== connector ||
-      this.configRefresher !== refresher
-    ) {
+    if (this.state !== "open" || this.connector !== connector) {
       return;
     }
     if (value === null) {
@@ -435,7 +448,7 @@ export class ElastiCacheIntegrationsSession {
     try {
       const config = parseConfigResponse(value);
       const predicateEvaluator = PredicateEvaluator.compile(config.raw);
-      // Reschedule before the swap: an interval this refresher cannot schedule is a malformed
+      // Validate the interval before the swap: an interval this refresher cannot schedule is a malformed
       // config, and rejecting it first keeps the whole previous config rather than half of it.
       refresher.setInterval(config.refreshInterval);
       this.overridesSent = true;
@@ -444,7 +457,7 @@ export class ElastiCacheIntegrationsSession {
       this.configConfirmed();
     } catch (error) {
       if (!(error instanceof ElastiCacheIntegrationsError)) throw error;
-      this.refreshFailed(error, connector, refresher);
+      this.refreshFailed(error, connector);
     }
   }
 
@@ -461,14 +474,8 @@ export class ElastiCacheIntegrationsSession {
   private refreshFailed(
     error: ElastiCacheIntegrationsError,
     connector: ElastiCacheIntegrationsConnector,
-    refresher: Refresher,
   ): void {
-    if (
-      this.state !== "open" ||
-      this.connection !== "alive" ||
-      this.connector !== connector ||
-      this.configRefresher !== refresher
-    ) {
+    if (this.state !== "open" || this.connector !== connector) {
       return;
     }
     if (isPermanentConfigFailure(error)) {
@@ -710,34 +717,14 @@ export class ElastiCacheIntegrationsSession {
     if (this.disconnected.has(connector) || connector.isDead) {
       throw new ElastiCacheIntegrationsConnectionError("Connection closed during initialization");
     }
+    // Validate the new interval before publishing. A pending refresh keeps its original delay.
+    this.configRefresher?.setInterval(initialized.config.refreshInterval);
     connector.markReady();
-    // Refreshers belong to the published connection. A replacement has just authenticated
-    // through HELLO, so publishing it intentionally resets both schedules and failure counts.
-    const configRefresher = new Refresher(
-      initialized.config.refreshInterval,
-      () => this.refreshOnce(),
-      { jitter: this.reconnectPolicy.jitter, name: "aws-elasticache-integration-client-refresher" },
-    );
-    const reauthRefresher = new Refresher(
-      this.reconnectPolicy.authRefreshIntervalMs / 1_000,
-      () => this.reauthenticateOnce(),
-      {
-        jitter: this.reconnectPolicy.jitter,
-        name: "aws-elasticache-integration-client-reauth",
-        failureDelayMs: (failures) => this.delayFor(failures),
-      },
-    );
-    this.reauthRefresher?.stop();
-    this.configRefresher?.stop();
     this._config = initialized.config;
     this.predicateEvaluator = initialized.evaluator;
     this.connector = connector;
     this.overridesSent = true;
     this.configConfirmed();
-    this.configRefresher = configRefresher;
-    this.reauthRefresher = reauthRefresher;
-    configRefresher.start();
-    reauthRefresher.start();
   }
 
   /** Obtain fresh credentials and run plain AUTH on the live connector. */
@@ -762,12 +749,6 @@ export class ElastiCacheIntegrationsSession {
     // that observes no connector always sees the current outage's deadlines.
     this.readyDeadline = performance.now() + this.reconnectPolicy.connectionTimeoutMs;
     this.fallbackDeadline = this.readyDeadline + this.reconnectPolicy.fallbackWindowMs;
-    const configRefresher = this.configRefresher;
-    const reauthRefresher = this.reauthRefresher;
-    this.configRefresher = undefined;
-    this.reauthRefresher = undefined;
-    reauthRefresher?.stop();
-    configRefresher?.stop();
     this.connector = undefined;
     this.connection = "reconnecting";
     void connector.close().catch(() => undefined);
