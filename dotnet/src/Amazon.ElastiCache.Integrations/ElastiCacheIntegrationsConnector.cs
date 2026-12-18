@@ -27,6 +27,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     private const string ClosedReason = "The connection was closed.";
 
     private long _closedAt;
+    private string? _closeReason;
 
     private ElastiCacheIntegrationsConnector(Stream stream, ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
         Action<ResolvedConfig>? validateConfig)
@@ -47,6 +48,9 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
 
     /// <summary>Completes once the connection dies or is closed.</summary>
     public Task Closed => _closed.Task;
+
+    /// <summary>Why the connection closed, for diagnostics. Null while open.</summary>
+    internal string? CloseReason => Volatile.Read(ref _closeReason);
 
     internal CancellationToken ClosingToken => _shutdown.Token;
 
@@ -112,38 +116,43 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
     }
 
     /// <summary><c>AUTH</c> with a fresh token from the auth provider.</summary>
-    /// <exception cref="ElastiCacheIntegrationsConnectionException">The auth provider failed. A <see cref="ElastiCacheIntegrationsException"/> from it passes unchanged.</exception>
+    /// <exception cref="ElastiCacheIntegrationsConnectionException">The auth provider failed or took longer than <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>. The connection stays open.</exception>
     /// <exception cref="ElastiCacheIntegrationsRejectedException">The cache rejected the token.</exception>
     /// <exception cref="ElastiCacheIntegrationsTimeoutException">No reply within <see cref="ElastiCacheIntegrationsClientOptions.CacheRequestTimeoutMs"/>.</exception>
     /// <exception cref="ElastiCacheIntegrationsConnectionLostException">The connection died.</exception>
     /// <exception cref="ElastiCacheIntegrationsProtocolException">A reply other than <c>+OK</c> or an error.</exception>
     public async Task ReauthenticateAsync(CancellationToken cancellationToken)
     {
-        using var deadline = new CancellationTokenSource(_options.CacheRequestTimeoutMs);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        try
+        // Getting credentials has its own budget, as in the Java client: a slow credential provider
+        // fails this attempt without dropping a healthy connection.
+        (string UserId, string Token) auth;
+        using (var credentialsDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            var auth = await _auth.GetAuthAsync(linked.Token).ConfigureAwait(false);
-            var frame = new ArrayBufferWriter<byte>();
-            RespEncoder.WriteCommand(frame, "AUTH", auth.UserId, auth.Token);
-            switch (await ExecuteAsync("AUTH", frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, linked.Token).ConfigureAwait(false))
+            credentialsDeadline.CancelAfter(_options.CacheRequestTimeoutMs);
+            try
             {
-                case RespSimpleString { Value: "OK" }:
-                    return;
-                case RespError:
-                    // AUTH errors can echo the submitted token.
-                    throw new ElastiCacheIntegrationsRejectedException(ServerErrors.AuthError, "AUTH rejected: the cache rejected IAM authentication.");
-                default:
-                    var error = new ElastiCacheIntegrationsProtocolException("Malformed AUTH reply: expected +OK.");
-                    Kill(error.Message, error);
-                    throw error;
+                auth = await _auth.GetAuthAsync(credentialsDeadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new ElastiCacheIntegrationsConnectionException(
+                    $"No IAM credentials within {_options.CacheRequestTimeoutMs}ms for reauthentication.");
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+
+        var frame = new ArrayBufferWriter<byte>();
+        RespEncoder.WriteCommand(frame, "AUTH", auth.UserId, auth.Token);
+        switch (await ExecuteAsync("AUTH", frame.WrittenMemory, false, _options.CacheRequestTimeoutMs, cancellationToken).ConfigureAwait(false))
         {
-            var error = new ElastiCacheIntegrationsTimeoutException($"request timed out after {_options.CacheRequestTimeoutMs}ms");
-            Kill(error.Message, error);
-            throw error;
+            case RespSimpleString { Value: "OK" }:
+                return;
+            case RespError:
+                // AUTH errors can echo the submitted token.
+                throw new ElastiCacheIntegrationsRejectedException(ServerErrors.AuthError, "AUTH rejected: the cache rejected IAM authentication.");
+            default:
+                var error = new ElastiCacheIntegrationsProtocolException("Malformed AUTH reply: expected +OK.");
+                Kill(error.Message, error);
+                throw error;
         }
     }
 
@@ -281,10 +290,24 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
         }
         catch (OperationCanceledException) when (wait.IsCancellationRequested)
         {
-            if (slot is not null && (!written || (!_pending.TryAbandonDeferred(slot) && !slot.Reply.IsCompleted)))
+            if (slot is not null && !slot.Reply.IsCompleted)
             {
-                // Partial writes and late in-band replies cannot be correlated safely.
-                Kill("A command was interrupted after entering the wire queue.", null);
+                if (!written)
+                {
+                    // A partial write leaves the stream unusable.
+                    Kill("A command was interrupted while it was being written.", null);
+                }
+                else if (cancellationToken.IsCancellationRequested && !deadline.IsCancellationRequested)
+                {
+                    // The caller cancelled. The reply is still read in order and discarded, as in the
+                    // other clients, so the other requests on this connection are unaffected.
+                    _pending.Abandon(slot);
+                }
+                else if (!_pending.TryAbandonDeferred(slot) && !slot.Reply.IsCompleted)
+                {
+                    // A deferred request times out alone. A late in-band reply means the connection is stuck.
+                    Kill("A command timed out waiting for its in-band reply.", null);
+                }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -358,6 +381,7 @@ internal sealed class ElastiCacheIntegrationsConnector : IDisposable, IAsyncDisp
             return;
         }
 
+        Volatile.Write(ref _closeReason, cause is null || cause.Message == reason ? reason : $"{reason} ({cause.Message})");
         _pending.FailAll(reason, cause);
         try
         {

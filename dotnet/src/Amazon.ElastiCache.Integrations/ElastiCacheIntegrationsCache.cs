@@ -28,6 +28,9 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private Task? _closeTask;
     private bool _disposed;
 
+    // Only the config refresher reads and writes this.
+    private long _configRefreshFailures;
+
     private ElastiCacheIntegrationsCache(ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
         byte[] overrides, ElastiCacheIntegrationsConnector connection, Action<ResolvedConfig>? validateConfig)
     {
@@ -42,7 +45,14 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         _configRefresher = Refresher.RunAsync(ConfigRefreshInterval, RefreshConfigAsync, jitter, _stop.Token);
         var authInterval = TimeSpan.FromSeconds(options.ReauthIntervalSeconds);
         _reauthRefresher = Refresher.RunAsync(() => authInterval, ReauthenticateAsync, jitter, _stop.Token,
-            failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()));
+            failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()),
+            static (error, failures) =>
+            {
+                if (CacheEventSource.ShouldReport(failures))
+                {
+                    CacheEventSource.Log.ReauthenticationFailed(CacheEventSource.Describe(error), failures);
+                }
+            });
         _reconnectLoop = ReconnectLoopAsync(connection, _stop.Token);
     }
 
@@ -336,9 +346,22 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             while (true)
             {
                 await connection.Closed.WaitAsync(stop).ConfigureAwait(false);
+                bool disposed;
+                lock (_gate)
+                {
+                    // Disposal closes the connection before it signals stop.
+                    disposed = _disposed;
+                }
+
+                if (!disposed)
+                {
+                    CacheEventSource.Log.ConnectionLost(CacheEventSource.Bounded(connection.CloseReason ?? "The connection closed."));
+                }
+
                 await connection.DisposeAsync().ConfigureAwait(false);
                 connection = await ReconnectForeverAsync(stop).ConfigureAwait(false);
 
+                var published = false;
                 lock (_gate)
                 {
                     if (!_disposed)
@@ -348,8 +371,14 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                         Volatile.Write(ref _lastReconnectError, null);
                         _available.TrySetResult(connection);
                         _available = NewAvailability();
-                        continue;
+                        published = true;
                     }
+                }
+
+                if (published)
+                {
+                    CacheEventSource.Log.Reconnected();
+                    continue;
                 }
 
                 await connection.DisposeAsync().ConfigureAwait(false);
@@ -363,30 +392,45 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
     private async Task<ElastiCacheIntegrationsConnector> ReconnectForeverAsync(CancellationToken stop)
     {
-        for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
+        for (long failures = 1; ; failures++)
         {
             stop.ThrowIfCancellationRequested();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
             deadline.CancelAfter(_options.Reconnect.AttemptTimeoutMs);
+            Exception error;
             try
             {
                 return await ConnectAsync(_options, _auth, _overrides, deadline.Token, _validateConfig).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
             {
-                Volatile.Write(ref _lastReconnectError, new ElastiCacheIntegrationsConnectionException("The cache connection attempt timed out."));
+                error = new ElastiCacheIntegrationsConnectionException("The cache connection attempt timed out.");
             }
-            catch (ElastiCacheIntegrationsException error) when (!stop.IsCancellationRequested)
+            catch (Exception e) when (!stop.IsCancellationRequested)
             {
-                if (error is ElastiCacheIntegrationsConfigUnevaluableException)
-                {
-                    CacheEventSource.Log.ReconnectConfigUnevaluable();
-                }
-
-                Volatile.Write(ref _lastReconnectError, error);
+                // Any failure is retried: this loop is the only way back to the cache.
+                error = e;
             }
 
-            await BackoffAsync(_options.Reconnect, attempt, stop).ConfigureAwait(false);
+            switch (error)
+            {
+                case ElastiCacheIntegrationsConfigUnevaluableException:
+                    CacheEventSource.Log.ReconnectConfigUnevaluable();
+                    break;
+                case ElastiCacheIntegrationsOverridesRejectedException:
+                    CacheEventSource.Log.ReconnectConfigRejected();
+                    break;
+                default:
+                    if (CacheEventSource.ShouldReport(failures))
+                    {
+                        CacheEventSource.Log.ReconnectFailed(CacheEventSource.Describe(error), failures);
+                    }
+
+                    break;
+            }
+
+            Volatile.Write(ref _lastReconnectError, error);
+            await BackoffAsync(_options.Reconnect, (int)Math.Min(failures, 32), stop).ConfigureAwait(false);
         }
     }
 
@@ -420,6 +464,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         try
         {
             await connection.RefreshConfigAsync(cancellationToken).ConfigureAwait(false);
+            _configRefreshFailures = 0;
             lock (_gate)
             {
                 if (_connection == connection && connection.IsOpen)
@@ -428,15 +473,23 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 }
             }
         }
-        catch (ElastiCacheIntegrationsException error)
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            if (error is ElastiCacheIntegrationsOverridesRejectedException)
+            switch (error)
             {
-                CacheEventSource.Log.ConfigRefreshRejected();
-            }
-            else if (error is ElastiCacheIntegrationsConfigUnevaluableException)
-            {
-                CacheEventSource.Log.RefreshConfigUnevaluable();
+                case ElastiCacheIntegrationsOverridesRejectedException:
+                    CacheEventSource.Log.ConfigRefreshRejected();
+                    break;
+                case ElastiCacheIntegrationsConfigUnevaluableException:
+                    CacheEventSource.Log.RefreshConfigUnevaluable();
+                    break;
+                default:
+                    if (CacheEventSource.ShouldReport(++_configRefreshFailures))
+                    {
+                        CacheEventSource.Log.ConfigRefreshFailed(CacheEventSource.Describe(error), _configRefreshFailures);
+                    }
+
+                    break;
             }
 
             bool stale;
@@ -448,6 +501,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
             if (stale)
             {
+                CacheEventSource.Log.StaleConfigDropped(_options.CachePolicyTimeoutSeconds);
                 connection.Dispose();
             }
         }
