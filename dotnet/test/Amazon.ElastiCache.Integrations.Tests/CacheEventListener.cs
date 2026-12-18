@@ -6,7 +6,7 @@ using System.Threading.Channels;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
 
-internal sealed class CacheEventListener(int eventId) : EventListener
+internal sealed class CacheEventListener(params int[] eventIds) : EventListener
 {
     public Channel<EventWrittenEventArgs> Events { get; } = Channel.CreateUnbounded<EventWrittenEventArgs>();
 
@@ -14,13 +14,13 @@ internal sealed class CacheEventListener(int eventId) : EventListener
     {
         if (eventSource.Name == "Amazon-ElastiCache-Integrations")
         {
-            EnableEvents(eventSource, EventLevel.Warning);
+            EnableEvents(eventSource, EventLevel.Informational);
         }
     }
 
     protected override void OnEventWritten(EventWrittenEventArgs eventData)
     {
-        if (eventData.EventId == eventId)
+        if (Array.IndexOf(eventIds, eventData.EventId) >= 0)
         {
             Events.Writer.TryWrite(eventData);
         }
