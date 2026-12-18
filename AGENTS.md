@@ -6,22 +6,21 @@
 - Keep changes within the relevant client directory unless the change affects
   shared documentation or CI.
 - Read the package-specific `AGENTS.md` and `README.md` before editing code in
-  `node/`, `java/` or `dotnet/`.
+  `node/` or `java/`.
 
 ## Repository map
 
 - `node/`: TypeScript/Node.js ElastiCache Integrations client.
 - `java/`: Java/AWS SDK v2 ElastiCache Integrations client.
 - `python/`: Python/boto3 ElastiCache Integrations client.
-- `dotnet/`: C#/AWS SDK for .NET v4 ElastiCache Integrations client (preview).
 - `shared/`: language-neutral client test fixtures. `protocol-vectors.json` and
-  `sdk-request-cases.json` run in the Node.js, Java, Python, and .NET test suites
-  and are not packaged. A change to the wire format or to how an SDK adapter
+  `sdk-request-cases.json` are run by every client's tests and are not
+  packaged. A change to the wire format or to how an SDK adapter
   builds a request updates the fixtures in the same change. The tests that run
-  them are tagged `alignment` (a pytest marker, a JUnit tag, an xUnit trait,
-  and the two Vitest files). Pull request CI runs them in
-  `.github/workflows/alignment-ci.yml` and excludes them from the client CI
-  workflows. The release workflows still run them before publishing.
+  them are tagged `alignment` (a pytest marker, a JUnit tag, and the two Vitest
+  files). Pull request CI runs them in `.github/workflows/alignment-ci.yml` and
+  excludes them from the client CI workflows. The release workflows still run
+  them before publishing.
 - `README.md`: repository-wide overview and client scope.
 - `.github/workflows/`: CI contracts for each client. `live-ci.yml` runs the
   live tests against a real cache and DynamoDB table on a self-hosted
@@ -31,7 +30,7 @@
   requests trigger `pull_request_target`, so the workflow file comes from `main`
   and a change to it takes effect only after it merges. The runner's pre-job
   hook fails every job except `live-ci.yml` on `main` or `release-*`. The `ci`
-  aggregate does not need it. All four clients have live tests.
+  aggregate does not need it. Python, Node and Java have live tests.
 
 ## Source of truth
 
@@ -51,8 +50,6 @@ Run commands from the client directory they apply to:
 - Java: use focused Gradle tests when appropriate and `./gradlew build` for the
   complete local gate. Gradle must run on JDK 21. Use `./gradlew spotlessApply`
   to fix formatting.
-- .NET: follow the [validation commands](dotnet/README.md#validation) for the
-  complete local gate.
 - Python: use focused pytest tests when appropriate and `python -m pytest` for
   the complete local gate.
 - Repository: run `scripts/check-denylist.sh < <path>` from any directory.
@@ -65,7 +62,7 @@ Run commands from the client directory they apply to:
   secrets. The job is not in the `ci` aggregate, so a failed run does not block
   merge.
 - Repository: run `scripts/check-license-headers.sh` from any directory. It
-  fails when a tracked Java, TypeScript, JavaScript, Gradle Kotlin, C#, or Python
+  fails when a tracked Java, TypeScript, JavaScript, Gradle Kotlin, or Python
   file has no `SPDX-License-Identifier: Apache-2.0` header in its first 5
   lines. Files under `vendor/`, `node_modules/`, and `shared/` are skipped. CI
   runs it on every pull request, and the `ci` aggregate needs it.

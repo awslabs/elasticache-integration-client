@@ -3,9 +3,8 @@ name: CI
 on:
   push:
     branches: [main, "release-*"]
-  # Run required checks against the immediate base of stacked pull requests,
-  # including when that base is a feature branch.
   pull_request:
+    branches: [main, "release-*"]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +25,6 @@ jobs:
       python: ${{ steps.filter.outputs.python }}
       java: ${{ steps.filter.outputs.java }}
       node: ${{ steps.filter.outputs.node }}
-      dotnet: ${{ steps.filter.outputs.dotnet }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +39,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            for client in python java node dotnet; do
+            for client in python java node; do
               echo "$client=true" >> "$GITHUB_OUTPUT"
             done
             exit 0
@@ -53,7 +51,7 @@ jobs:
           # Shared contracts, this workflow, and the alignment workflow affect
           # every client.
           shared='^(shared/|\.github/workflows/(ci|alignment-ci)\.yml$)'
-          for client in python java node dotnet; do
+          for client in python java node; do
             if echo "$changed" | grep -Eq \
               "$shared|^$client/|^\.github/workflows/$client-(ci|release)\.yml$"; then
               echo "$client=true" >> "$GITHUB_OUTPUT"
@@ -119,11 +117,6 @@ jobs:
     if: needs.changes.outputs.node == 'true'
     uses: ./.github/workflows/node-ci.yml
 
-  dotnet:
-    needs: changes
-    if: needs.changes.outputs.dotnet == 'true'
-    uses: ./.github/workflows/dotnet-ci.yml
-
   # Cross-client alignment tests, one job per changed client. The client
   # workflows above exclude them.
   alignment:
@@ -131,14 +124,12 @@ jobs:
     if: >-
       needs.changes.outputs.python == 'true' ||
       needs.changes.outputs.java == 'true' ||
-      needs.changes.outputs.node == 'true' ||
-      needs.changes.outputs.dotnet == 'true'
+      needs.changes.outputs.node == 'true'
     uses: ./.github/workflows/alignment-ci.yml
     with:
       python: ${{ needs.changes.outputs.python == 'true' }}
       java: ${{ needs.changes.outputs.java == 'true' }}
       node: ${{ needs.changes.outputs.node == 'true' }}
-      dotnet: ${{ needs.changes.outputs.dotnet == 'true' }}
 
   # GitHub can't read Gradle dependencies from build.gradle.kts, so submit the
   # resolved graph. Dependabot alerts use the graph from main, and dependency
@@ -168,45 +159,12 @@ jobs:
         with:
           build-root-directory: java
 
-  # GitHub's static NuGet scanner cannot resolve central PackageReference
-  # versions. Submit the committed lockfiles without running an MSBuild restore
-  # in the job that has write access.
-  dotnet-dependency-graph:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Read resolved NuGet dependencies
-        id: nuget-snapshot
-        # A PR branch can predate the committed NuGet lockfiles.
-        if: hashFiles('dotnet/**/packages.lock.json') != ''
-        env:
-          # Dependency review compares the PR head. The checkout and snapshot
-          # must describe the same revision.
-          SNAPSHOT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          SNAPSHOT_REF: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
-        run: python3 dotnet/test/dependency_snapshot.py > "$RUNNER_TEMP/nuget-snapshot.json"
-      - name: Submit NuGet dependency graph
-        if: steps.nuget-snapshot.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api --method POST "repos/$GITHUB_REPOSITORY/dependency-graph/snapshots" --input "$RUNNER_TEMP/nuget-snapshot.json"
-
   # Fail pull requests that add a dependency with a known high or critical
   # vulnerability. Dependabot alerts still report lower severities.
   dependency-review:
     # Still runs when a fork pull request skips the graph submission.
-    if: >-
-      !cancelled() && github.event_name == 'pull_request' &&
-      needs.java-dependency-graph.result != 'failure' &&
-      needs.dotnet-dependency-graph.result != 'failure'
-    needs: [java-dependency-graph, dotnet-dependency-graph]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.java-dependency-graph.result != 'failure' }}
+    needs: java-dependency-graph
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -219,14 +177,14 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
-          # GitHub processes submitted dependency graphs asynchronously.
+          # GitHub processes the submitted Gradle graph asynchronously.
           retry-on-snapshot-warnings: true
           retry-on-snapshot-warnings-timeout: 300
 
   # Stable aggregate check for branch protection.
   ci:
     if: always()
-    needs: [changes, license-headers, python, java, node, dotnet, alignment, java-dependency-graph, dotnet-dependency-graph, dependency-review]
+    needs: [changes, license-headers, python, java, node, alignment, java-dependency-graph, dependency-review]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
