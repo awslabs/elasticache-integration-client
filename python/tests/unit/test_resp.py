@@ -184,6 +184,26 @@ def test_truncation_raises_incomplete_frame(partial, message):
         decode_resp(partial)
 
 
+@pytest.mark.parametrize(
+    "partial, needed_end",
+    [
+        # `$5\r\nhello\r\n` is 11 bytes, and the decoder knows that from the header on.
+        (b"$5\r\nhell", 11),
+        # Inside an array this is the end of the unfinished bulk string, not of the array.
+        (b"*2\r\n$3\r\nabc\r\n$5\r\nhe", 24),
+        # Without a bulk string length there is nothing to report yet.
+        (b"$5", 0),
+        (b"*2\r\n:1\r\n", 0),
+    ],
+)
+def test_incomplete_frame_reports_where_the_frame_ends(partial, needed_end):
+    """Once a bulk string's length is known, IncompleteFrame says where the frame ends, so a
+    reader can wait for that many bytes before it decodes again. 0 means not known yet."""
+    with pytest.raises(IncompleteFrame) as caught:
+        decode_resp(partial)
+    assert caught.value.needed_end == needed_end
+
+
 # --- AC5: garbage raises ElastiCacheIntegrationsProtocolError ----------------------------------
 
 

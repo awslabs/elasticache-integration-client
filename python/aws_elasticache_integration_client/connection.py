@@ -172,24 +172,27 @@ class _SocketReader:
         :class:`~aws_elasticache_integration_client.exceptions.ElastiCacheIntegrationsProtocolError` propagate, for genuine garbage and
         for a reply larger than ``max_response_size``.
         """
+        needed_end = 0  # How many bytes the frame needs once its end is known.
         while True:
-            try:
-                value, consumed = decode_resp(self._buf)
-            except IncompleteFrame:
-                # Everything buffered is a prefix of one unfinished frame -- completed frames are
-                # trimmed before being returned -- so this caps a single reply, not the connection.
-                if len(self._buf) > self._max_response_size:
-                    raise self._too_large() from None
-                chunk = await self._stream.read(self._read_size)
-                if not chunk:
-                    raise ElastiCacheIntegrationsConnectionLost("connection closed by peer")
-                self._buf += chunk
-                continue
-            if consumed > self._max_response_size:
-                # A frame that arrived whole in one chunk never went round the loop above.
+            if len(self._buf) >= needed_end:  # Decoding sooner would fail again.
+                try:
+                    value, consumed = decode_resp(self._buf)
+                except IncompleteFrame as incomplete:
+                    needed_end = incomplete.needed_end
+                else:
+                    if consumed > self._max_response_size:
+                        # A frame that arrived whole in one chunk never went round the loop.
+                        raise self._too_large()
+                    del self._buf[:consumed]  # retain any trailing bytes for the next frame
+                    return value
+            # Everything buffered is a prefix of one unfinished frame -- completed frames are
+            # trimmed before being returned -- so this caps a single reply, not the connection.
+            if len(self._buf) > self._max_response_size:
                 raise self._too_large()
-            del self._buf[:consumed]  # retain any trailing bytes for the next frame
-            return value
+            chunk = await self._stream.read(self._read_size)
+            if not chunk:
+                raise ElastiCacheIntegrationsConnectionLost("connection closed by peer")
+            self._buf += chunk
 
     def _too_large(self) -> ElastiCacheIntegrationsProtocolError:
         return ElastiCacheIntegrationsProtocolError(
