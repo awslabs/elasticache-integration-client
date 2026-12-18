@@ -141,7 +141,7 @@ Predicate declines, requests with non-bufferable content, and requests that exce
 
 The cache serves requests as the identity that signed in to it, so it serves only requests signed with the access key of the `credentials` passed to `CreateDynamoDBClientAsync`. The integration stays installed on the `AmazonDynamoDBConfig`. Another client created from that configuration, or from one passed to `Handle.Attach`, uses the cache only for requests signed with the same access key. Requests signed with other credentials go directly to DynamoDB, where IAM authorizes them, and the client writes a `RequestSignedWithOtherCredentials` warning.
 
-Requests that go directly to DynamoDB use an HTTP handler built from the `AmazonDynamoDBConfig` proxy, connect timeout, connection limit and redirect settings. With AWSSDK.Core 4.1.1 or later, the handler also trusts the certificates in `AWS_CA_BUNDLE`, as the SDK's own HTTP client does. If a later AWSSDK.Core version changes how it applies `AWS_CA_BUNDLE`, those requests fail with `ElastiCacheIntegrationsConfigurationException` while the variable is set. They do not fall back to the system trust store.
+Requests that go directly to DynamoDB use an HTTP handler built from these `AmazonDynamoDBConfig` settings: `GetWebProxy()`, `ProxyCredentials`, `ConnectTimeout`, `MaxConnectionsPerServer`, and `AllowAutoRedirect`. With AWSSDK.Core 4.1.1 or later, the handler also trusts the certificates in `AWS_CA_BUNDLE`, as the SDK's own HTTP client does. If a later AWSSDK.Core version changes how it applies `AWS_CA_BUNDLE`, those requests fail with `ElastiCacheIntegrationsConfigurationException` while the variable is set. They do not fall back to the system trust store.
 
 ## Cache policy timeout
 
