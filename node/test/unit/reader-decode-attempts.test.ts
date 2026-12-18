@@ -45,24 +45,31 @@ describe("SocketReader decode attempts", () => {
     expect(decodeCalls.count).toBe(3);
   });
 
-  it("waits for the end of a large bulk string inside an array", async () => {
-    const body = Buffer.alloc(100_000, "a");
-    const frame = Buffer.concat([
-      Buffer.from(`*2\r\n$3\r\nabc\r\n$${body.length}\r\n`),
-      body,
-      Buffer.from("\r\n"),
-    ]);
+  it("waits for each bulk string's end in turn inside an array", async () => {
+    const body = Buffer.alloc(50_000, "a");
+    const bulk = Buffer.concat([Buffer.from(`$${body.length}\r\n`), body, Buffer.from("\r\n")]);
+    const frame = Buffer.concat([Buffer.from("*2\r\n"), bulk, bulk]);
+    // Cut every 1,000 bytes, except that one chunk completes the first bulk string and carries
+    // the second one's header, and the final LF arrives on its own.
+    const firstEnd = 4 + bulk.length;
+    const cuts: number[] = [];
+    for (let at = 1_000; at < firstEnd; at += 1_000) cuts.push(at);
+    for (let at = firstEnd + 20; at < frame.length - 1; at += 1_000) cuts.push(at);
+    cuts.push(frame.length - 1, frame.length);
     const chunks: Buffer[] = [];
-    for (let offset = 0; offset < frame.length; offset += 1_000) {
-      chunks.push(frame.subarray(offset, offset + 1_000));
+    let start = 0;
+    for (const end of cuts) {
+      chunks.push(frame.subarray(start, end));
+      start = end;
     }
     decodeCalls.count = 0;
     const reader = new SocketReader(sourceFrom(chunks), 1_000);
 
-    await expect(reader.readFrame()).resolves.toEqual([Buffer.from("abc"), body]);
+    await expect(reader.readFrame()).resolves.toEqual([body, body]);
 
-    // Same three attempts as a bare bulk string: the first chunk reports where the second element
-    // ends. Decoding after every chunk would take about 100.
-    expect(decodeCalls.count).toBe(3);
+    // An empty buffer, then the first chunk, which reports where the first bulk string ends, then
+    // the chunk that completes it and reports where the second ends, then the final LF. Decoding
+    // after every chunk would take about 100.
+    expect(decodeCalls.count).toBe(4);
   });
 });
