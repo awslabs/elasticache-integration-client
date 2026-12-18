@@ -109,8 +109,16 @@ internal sealed class ElastiCacheIntegrationsHttpClientFactory(
             }
         }
 
-        // Mirror the SDK's ApplyCABundle behavior when upgrading AWSSDK.Core
-        // to a version that supports AWS_CA_BUNDLE.
+        try
+        {
+            SdkCaBundle.Apply(handler);
+        }
+        catch
+        {
+            handler.Dispose();
+            throw;
+        }
+
         return handler;
     }
 }
