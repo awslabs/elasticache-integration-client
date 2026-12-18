@@ -85,8 +85,7 @@ class _FakeClock:
     """A monotonic clock the test moves by hand, to reach a deadline without waiting for it.
 
     Substituted for the ``time`` module inside :mod:`aws_elasticache_integration_client.connection_manager`, which reads
-    ``monotonic()`` to open the fallback window and to check it. ``sleep`` stays real: the reconnect
-    loop still has to back off.
+    ``monotonic()`` to open the fallback window and to check it.
     """
 
     def __init__(self) -> None:
@@ -97,10 +96,6 @@ class _FakeClock:
 
     def advance(self, seconds: float) -> None:
         self.now += seconds
-
-    @staticmethod
-    def sleep(seconds: float) -> None:
-        time.sleep(seconds)
 
 
 class _RealConnectors:
@@ -779,7 +774,6 @@ def test_creating_a_session_gives_up_after_connection_timeout():
 
 def test_creating_a_session_uses_full_connection_timeout(monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr(clock, "sleep", clock.advance)
     monkeypatch.setattr(connection_manager, "time", clock)
     built = []
 
@@ -802,6 +796,7 @@ def test_creating_a_session_uses_full_connection_timeout(monkeypatch):
             jitter=0.0,
         ),
     )
+    monkeypatch.setattr(manager._closing, "wait", clock.advance)
     started = clock.monotonic()
 
     with pytest.raises(ElastiCacheIntegrationsConnectionError) as exc_info:
@@ -815,7 +810,6 @@ def test_creating_a_session_uses_full_connection_timeout(monkeypatch):
 
 def test_creating_a_session_preserves_non_connection_setup_error(monkeypatch):
     clock = _FakeClock()
-    monkeypatch.setattr(clock, "sleep", clock.advance)
     monkeypatch.setattr(connection_manager, "time", clock)
     built = []
 
@@ -838,6 +832,7 @@ def test_creating_a_session_preserves_non_connection_setup_error(monkeypatch):
             jitter=0.0,
         ),
     )
+    monkeypatch.setattr(manager._closing, "wait", clock.advance)
 
     started = clock.monotonic()
     with pytest.raises(
@@ -849,6 +844,52 @@ def test_creating_a_session_preserves_non_connection_setup_error(monkeypatch):
     assert clock.monotonic() - started == pytest.approx(timeout_ms / 1000)
     assert len(built) == 5
     assert all(connector.close.call_count == 1 for connector in built)
+
+
+def test_close_interrupts_startup_backoff(monkeypatch):
+    connector = mock_connector()
+    connector.connect.side_effect = ElastiCacheIntegrationsConnectionError("cache unreachable")
+    manager = connection_manager.ConnectionManager(
+        lambda: connector,
+        lambda _: None,
+        ReconnectPolicy(connection_timeout_ms=7_000, base_delay=6, max_delay=6, jitter=0),
+    )
+    backing_off = threading.Event()
+    wait_for_close = manager._closing.wait
+
+    def wait(delay):
+        backing_off.set()
+        return wait_for_close(delay)
+
+    monkeypatch.setattr(manager._closing, "wait", wait)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        opening = executor.submit(manager.init_connection)
+        try:
+            assert backing_off.wait(timeout=2)
+        finally:
+            manager.close()
+        with pytest.raises(ElastiCacheIntegrationsConnectionError, match="manager is closed"):
+            opening.result(timeout=2)
+
+    connector.connect.assert_called_once_with()
+
+
+def test_close_before_startup_publication_discards_candidate(monkeypatch):
+    connector = mock_connector()
+    manager = connection_manager.ConnectionManager(lambda: connector, lambda _: None, FAST)
+
+    def open_connection(_timeout):
+        manager.close()
+        return connector
+
+    monkeypatch.setattr(manager, "_open_connection", open_connection)
+
+    with pytest.raises(ElastiCacheIntegrationsConnectionError, match="manager is closed"):
+        manager.init_connection()
+
+    assert manager.state is ConnectionState.CLOSED
+    assert manager.connector is None
+    connector.close.assert_called_once_with()
 
 
 def _unused_port() -> tuple[str, int]:

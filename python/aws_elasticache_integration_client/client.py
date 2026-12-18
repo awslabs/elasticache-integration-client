@@ -251,6 +251,7 @@ def install(
                     connection_timeout_ms=configuration.connection_timeout,
                 ),
                 config_policy=ConfigPolicy(staleness_duration=configuration.cache_policy_timeout),
+                track_init_connection=pending.track_init_connection,
             )
 
         # Each session connects (HELLO 3 handshake + aws.config exchange) before the hook is
