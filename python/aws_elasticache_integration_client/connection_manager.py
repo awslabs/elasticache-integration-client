@@ -184,7 +184,7 @@ class ConnectionManager:
         self._ready_deadline = time.monotonic() + self._policy.connection_timeout_ms / 1000
         attempt = 0
         last_error: BaseException | None = None
-        while True:
+        while not self._closing.is_set():
             remaining = self._ready_deadline - time.monotonic()
             if remaining <= 0:
                 self.close()
@@ -197,7 +197,7 @@ class ConnectionManager:
                 ) from last_error
             attempt += 1
             try:
-                self._connector = self._open_connection(remaining)
+                candidate = self._open_connection(remaining)
                 break
             except _ReadyDeadlineExpired as exc:
                 last_error = exc
@@ -214,15 +214,27 @@ class ConnectionManager:
                     attempt,
                     exc,
                 )
-                time.sleep(delay)
-        self._state = ConnectionState.ALIVE
-        self._connected.set()
-        self._reconnect_thread = threading.Thread(
-            target=self._reconnect_loop,
-            name="aws-elasticache-integration-client-reconnect",
-            daemon=True,
-        )
-        self._reconnect_thread.start()
+                self._closing.wait(delay)
+        else:
+            raise ElastiCacheIntegrationsConnectionError(
+                "connection manager is closed"
+            ) from last_error
+
+        with self._state_lock:
+            if self._state is not ConnectionState.CLOSED:
+                self._connector = candidate
+                self._state = ConnectionState.ALIVE
+                self._connected.set()
+                thread = threading.Thread(
+                    target=self._reconnect_loop,
+                    name="aws-elasticache-integration-client-reconnect",
+                    daemon=True,
+                )
+                thread.start()
+                self._reconnect_thread = thread
+                return
+        candidate.close()
+        raise ElastiCacheIntegrationsConnectionError("connection manager is closed")
 
     def _connect_and_configure(self, connector: ElastiCacheIntegrationsConnector) -> None:
         """Open ``connector``'s transport and configure it, closing it if either step fails.
@@ -393,8 +405,8 @@ class ConnectionManager:
         """Close the connection and stop all reconnect activity. Idempotent."""
         with self._state_lock:
             self._state = ConnectionState.CLOSED
+            self._closing.set()
             connector, candidate = self._connector, self._candidate
-        self._closing.set()
         self._reconnect_needed.set()  # wake the reconnect thread so it can exit
         self._connected.set()  # wake any request waiting for a connector so it can fall back
         if candidate:

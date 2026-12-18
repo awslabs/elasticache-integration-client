@@ -39,6 +39,8 @@ from botocore.hooks import first_non_none_response
 
 import aws_elasticache_integration_client
 from aws_elasticache_integration_client import ElastiCacheIntegrationsClientConfiguration
+from aws_elasticache_integration_client import client as client_module
+from aws_elasticache_integration_client.connection import ElastiCacheIntegrationsConnector
 from aws_elasticache_integration_client.exceptions import ElastiCacheIntegrationsConnectionError
 from tests.mock import MockCache
 
@@ -159,10 +161,19 @@ def test_close_lifecycle(cache, session):
     ddb.close()  # idempotent: second close is pure boto3, must not raise
 
 
-def test_close_during_hanging_handshake(session):
+@pytest.mark.parametrize("pool_size", [1, 3])
+def test_close_during_hanging_handshake(session, monkeypatch, pool_size):
     cache = MockCache(tls=True, failure="hang", failure_command="hello")
     ddb = session.client("dynamodb")
     sdk_close = ddb.close
+    connectors = []
+
+    def build_connector(*args, **kwargs):
+        connector = ElastiCacheIntegrationsConnector(*args, **kwargs)
+        connectors.append(connector)
+        return connector
+
+    monkeypatch.setattr(client_module, "ElastiCacheIntegrationsConnector", build_connector)
     cache.start()
     try:
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -173,25 +184,29 @@ def test_close_during_hanging_handshake(session):
                 cache_name="test-cache",
                 ca_certs=cache.cert_path,
                 client_configuration=ElastiCacheIntegrationsClientConfiguration(
-                    connection_timeout=7_000
+                    connection_timeout=7_000, connection_pool_size=pool_size
                 ),
             )
             deadline = monotonic() + 6
-            while "hello" not in cache.cache_command_log and monotonic() < deadline:
+            while len(cache.cache_command_log) < pool_size and monotonic() < deadline:
                 sleep(0.01)
-            assert cache.cache_command_log == ["hello"]
+            assert cache.cache_command_log == ["hello"] * pool_size
 
+            closed_at = monotonic()
             ddb.close()
             with pytest.raises(
                 ElastiCacheIntegrationsConnectionError, match="closed during install"
             ):
-                installing.result(timeout=10)
+                installing.result(timeout=2)
+            assert monotonic() - closed_at < 2
 
+        assert len(connectors) == pool_size
+        assert not any(connector.is_alive for connector in connectors)
         assert ddb.close == sdk_close
         request = mock.Mock(method="POST", url="https://x/", headers={}, body=b"{}")
         responses = ddb.meta.events.emit("before-send.dynamodb.GetItem", request=request)
         assert first_non_none_response(responses) is None
-        assert cache.cache_command_log == ["hello"]
+        assert cache.cache_command_log == ["hello"] * pool_size
     finally:
         ddb.close()
         cache.stop()
