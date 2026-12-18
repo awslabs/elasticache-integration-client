@@ -27,6 +27,7 @@ import type {
   MiddlewareStack,
 } from "@smithy/types";
 import {
+  ElastiCacheIntegrationsConfigError,
   ElastiCacheIntegrationsConnectionError,
   ElastiCacheIntegrationsConnectionLost,
   ElastiCacheIntegrationsError,
@@ -267,16 +268,74 @@ function clearCachedHandlers(client: ElastiCacheIntegrationsCompatibleClient): v
 }
 
 /**
- * Key for the handle attached to a client, so a second install can be refused.
+ * Key for the pending installation or handle attached to a client.
  *
  * Symbol.for() returns the same symbol in every copy of this module, so an app that loads both the
  * ESM and CommonJS builds still sees one install per client.
  */
 const HANDLE = Symbol.for("aws-elasticache-integration-client.handle");
 
-/** Return the handle already attached to `sdkClient`, or undefined if there is none. */
-export function installedHandle(sdkClient: object): ElastiCacheIntegrationsHandle | undefined {
-  return Reflect.get(sdkClient, HANDLE) as ElastiCacheIntegrationsHandle | undefined;
+/** Owns the client during startup, before request interception is ready. */
+export class PendingInstallation {
+  private readonly sdkDestroy: () => void;
+  private destroyed = false;
+  private shutdownError: ElastiCacheIntegrationsConnectionError | undefined;
+  private installedDestroy: (() => void) | undefined;
+  onDestroy: (() => void) | undefined;
+
+  constructor(private readonly sdkClient: ElastiCacheIntegrationsCompatibleClient) {
+    if (Reflect.get(sdkClient, HANDLE)) {
+      throw new ElastiCacheIntegrationsConfigError(
+        "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
+      );
+    }
+    this.sdkDestroy = sdkClient.destroy;
+    sdkClient.destroy = this.destroy;
+    Reflect.set(sdkClient, HANDLE, this);
+  }
+
+  checkOpen(options?: ErrorOptions): void {
+    if (!this.destroyed) return;
+    this.shutdownError ??= new ElastiCacheIntegrationsConnectionError(
+      "AWS SDK client destroyed during install()",
+      options,
+    );
+    if (options?.cause !== this.shutdownError) throw this.shutdownError;
+  }
+
+  /** Let the ready handle take over from the startup wrapper. */
+  attach(installHandle: () => void): void {
+    this.checkOpen();
+    this.sdkClient.destroy = this.sdkDestroy;
+    installHandle();
+    this.installedDestroy = this.sdkClient.destroy;
+  }
+
+  release(): void {
+    this.onDestroy = undefined;
+    if (Reflect.get(this.sdkClient, HANDLE) !== this) return;
+    this.sdkClient.destroy = this.sdkDestroy;
+    Reflect.deleteProperty(this.sdkClient, HANDLE);
+  }
+
+  private readonly destroy = (): void => {
+    // A caller may capture this wrapper during startup and use it after the handoff.
+    if (this.installedDestroy) {
+      this.installedDestroy.call(this.sdkClient);
+      return;
+    }
+    if (this.destroyed) return;
+    this.destroyed = true;
+    try {
+      try {
+        this.onDestroy?.();
+      } finally {
+        this.sdkDestroy.call(this.sdkClient);
+      }
+    } finally {
+      this.release();
+    }
+  };
 }
 
 /** Attaches ElastiCacheIntegrations to one AWS SDK client and detaches it cleanly. */

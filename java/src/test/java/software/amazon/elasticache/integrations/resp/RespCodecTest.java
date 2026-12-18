@@ -164,6 +164,44 @@ class RespCodecTest {
         assertThrows(IncompleteFrame.class, () -> RespCodec.decode(data));
     }
 
+    // === Decode tests - where an incomplete frame ends ===
+
+    @Test
+    void decode_incompleteBulkString_reportsWhereTheFrameEnds() {
+        // "$5\r\nhello\r\n" is 11 bytes, and the decoder knows that from the header on.
+        byte[] data = "$5\r\nhell".getBytes(StandardCharsets.UTF_8);
+        IncompleteFrame e = assertThrows(IncompleteFrame.class, () -> RespCodec.decode(data));
+        assertEquals(11, e.getNeededEnd());
+    }
+
+    @Test
+    void decode_incompleteBulkStringInsideArray_reportsTheEndOfThatBulkString() {
+        // The end of the unfinished bulk string, not of the array: the second element is unread.
+        byte[] data = "*2\r\n$3\r\nabc\r\n$5\r\nhe".getBytes(StandardCharsets.UTF_8);
+        IncompleteFrame e = assertThrows(IncompleteFrame.class, () -> RespCodec.decode(data));
+        assertEquals(24, e.getNeededEnd());
+    }
+
+    @Test
+    void decode_incompleteBulkString_countsFromTheArrayStart() {
+        // The same frame after four bytes of an earlier one: positions are in the whole array.
+        byte[] data = "+x\r\n$5\r\nhell".getBytes(StandardCharsets.UTF_8);
+        IncompleteFrame e =
+                assertThrows(IncompleteFrame.class, () -> RespCodec.decode(data, 4, data.length));
+        assertEquals(15, e.getNeededEnd());
+    }
+
+    @Test
+    void decode_incompleteWithoutALengthYet_reportsNothingNeeded() {
+        byte[] noLength = "$5".getBytes(StandardCharsets.UTF_8);
+        byte[] arrayOfInteger = "*2\r\n:1\r\n".getBytes(StandardCharsets.UTF_8);
+        assertEquals(
+                0, assertThrows(IncompleteFrame.class, () -> RespCodec.decode(noLength)).getNeededEnd());
+        assertEquals(
+                0,
+                assertThrows(IncompleteFrame.class, () -> RespCodec.decode(arrayOfInteger)).getNeededEnd());
+    }
+
     @Test
     void decode_resp3Null_malformedNonEmptyHeaderRejected() {
         byte[] data = "_garbage\r\n".getBytes(StandardCharsets.UTF_8);

@@ -311,6 +311,25 @@ describe("PendingRequests", () => {
 });
 
 describe("SocketReader limits", () => {
+  it("rejects a declared length over the limit without reading all of it", async () => {
+    let pulled = 0;
+    const source: SocketChunkSource = {
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from("$9999999999\r\n");
+        // Ends after 100 chunks, so a reader without the limit fails, not hangs.
+        while (pulled < 100) {
+          pulled += 1;
+          yield Buffer.alloc(64);
+        }
+      },
+    };
+    const reader = new SocketReader(source, 64, 1_024);
+
+    await expect(reader.readFrame()).rejects.toThrow("maximum response size");
+    // 1,024 bytes at 64 per read is 16 reads, and one more crosses the limit.
+    expect(pulled).toBeLessThanOrEqual(17);
+  });
+
   it("rejects an oversized frame even when the source yields it as one chunk", async () => {
     const source = sourceFrom([
       Buffer.concat([Buffer.from("$1024\r\n"), Buffer.alloc(1024), Buffer.from("\r\n")]),

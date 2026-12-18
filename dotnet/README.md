@@ -133,7 +133,9 @@ Set these properties on `ElastiCacheIntegrationsOverrides` and pass it as `Cache
 
 ## Request routing
 
-The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+
+CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client logs a warning when it ignores a policy variable with a reserved name. The event is `ReservedPredicateVariable`.
 
 Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
 
@@ -215,7 +217,7 @@ The client verifies the cache's TLS certificate and hostname before signing in. 
 
 ## Logging
 
-The client emits error events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The error events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
 
 ## Cache runtime
 
@@ -252,5 +254,15 @@ python3 test/verify_package.py
 ```
 
 CI runs the unit suite on .NET 8 and .NET 10 on Ubuntu. Runtime and SDK routing tests use a loopback TLS server and synthetic AWS credentials. The coverage gate requires 95% line and 90% branch coverage for the library. The separate alignment job runs the conformance tests against `shared/protocol-vectors.json` and `shared/sdk-request-cases.json`.
+
+### Live tests
+
+The live tests in `test/Amazon.ElastiCache.Integrations.LiveTests/` run against a real ElastiCache Serverless cache and a DynamoDB table with a string key named `id`. They need AWS credentials and the `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` variables from [`.env.example`](../.env.example). They read `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_CA_CERT`, `ELASTICACHE_TABLE_NAME`, `ELASTICACHE_TUNNEL_HOST` and `AWS_REGION` when set. With `ELASTICACHE_TUNNEL_HOST`, the client connects to the tunnel and still checks the certificate against `ELASTICACHE_CACHE_HOST`.
+
+```sh
+dotnet run -c Release --project test/Amazon.ElastiCache.Integrations.LiveTests
+```
+
+`Clients` opens the cached client once per run. Its origin handler fails any GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or BatchWriteItem that goes to DynamoDB directly instead of through the cache. `Items.DeleteFromOriginAsync` waits until DynamoDB stops returning the item, so a later read of it is a cache hit. The run fails when a required variable is missing. `dotnet test` does not run these tests, and `dotnet build` compiles them. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the .NET CI workflow compiles them but never runs them.
 
 NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.
