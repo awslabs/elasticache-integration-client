@@ -15,7 +15,7 @@ import {
 import { ElastiCacheIntegrationsConfigError } from "./errors.js";
 import {
   ElastiCacheIntegrationsHandle,
-  installedHandle,
+  PendingInstallation,
   type ElastiCacheIntegrationsCompatibleClient,
 } from "./middleware.js";
 import { stringifyConfig } from "./protocol.js";
@@ -24,6 +24,10 @@ import {
   parseEndpoint,
   ElastiCacheIntegrationsSession,
 } from "./session.js";
+import { ElastiCacheIntegrationsSessionPool } from "./session-pool.js";
+
+/** Connections to the cache. One event loop runs them all, so more do not raise throughput. */
+const DEFAULT_CONNECTION_POOL_SIZE = 1;
 
 /**
  * Configuration for a ElastiCacheIntegrations client. All fields are optional and use defaults
@@ -80,6 +84,14 @@ export interface ElastiCacheIntegrationsClientConfiguration {
    * @see https://github.com/aws/developer-toolkit-elasticache/tree/main/node#caching-and-background-refresh
    */
   iamTokenRefreshDelay?: number;
+  /**
+   * How many connections to the cache the client opens. Each has its own reconnect loop, cache
+   * policy refresh and sign-in. Must be a whole number of at least 1. Defaults to 1. More
+   * connections do not help in Node.js, where one event loop thread runs every connection.
+   * They lower throughput and do not shorten the wait behind a large reply. A request takes the
+   * less busy of two connections picked at random.
+   */
+  connectionPoolSize?: number;
 }
 
 interface ElastiCacheIntegrationsInstallOptions<TClient extends InstallableClient> {
@@ -122,6 +134,7 @@ const CLIENT_CONFIGURATION_FIELDS: ReadonlySet<string> = new Set([
   "cachePolicyOverrides",
   "cachePolicyTimeout",
   "iamTokenRefreshDelay",
+  "connectionPoolSize",
 ]);
 
 /** The part of an AWS SDK v3 client that install() reads. */
@@ -140,6 +153,7 @@ interface InitializeOptions {
   connectionTimeoutMs: number;
   cachePolicyOverrides: Readonly<Record<string, unknown>>;
   stalenessDurationMs: number;
+  connectionPoolSize: number;
 }
 
 /**
@@ -155,6 +169,7 @@ interface ResolvedClientConfiguration {
   cachePolicyOverrides: Readonly<Record<string, unknown>>;
   stalenessDurationMs: number;
   iamTokenRefreshDelay?: number;
+  connectionPoolSize: number;
 }
 
 /**
@@ -187,6 +202,7 @@ function resolveClientConfiguration(
     cachePolicyOverrides = {},
     cachePolicyTimeout,
     iamTokenRefreshDelay,
+    connectionPoolSize = DEFAULT_CONNECTION_POOL_SIZE,
   } = configuration;
   const requestTimeoutMs = timerMs("cacheRequestTimeout", cacheRequestTimeout);
   const connectionTimeoutMs = timerMs("connectionTimeout", connectionTimeout);
@@ -209,6 +225,11 @@ function resolveClientConfiguration(
         `than ${MAX_IAM_TOKEN_REFRESH_DELAY}, or undefined to use the toolkit default`,
     );
   }
+  if (!Number.isInteger(connectionPoolSize) || connectionPoolSize < 1) {
+    throw new ElastiCacheIntegrationsConfigError(
+      "connectionPoolSize must be a whole number of at least 1",
+    );
+  }
   let copiedOverrides: Readonly<Record<string, unknown>>;
   try {
     // Copied through the same serializer the aws.config handshake uses, so a value it would
@@ -228,6 +249,7 @@ function resolveClientConfiguration(
       : { fallbackDurationMs: fallbackDurationMs(fallbackDuration) }),
     cachePolicyOverrides: copiedOverrides,
     stalenessDurationMs: stalenessDurationMs(cachePolicyTimeout),
+    connectionPoolSize,
     ...(iamTokenRefreshDelay === undefined ? {} : { iamTokenRefreshDelay }),
   };
 }
@@ -262,9 +284,9 @@ function stalenessDurationMs(seconds: number | undefined): number {
 }
 
 /**
- * Bring up a ElastiCacheIntegrationsSession for an SDK client and install interception.
+ * Bring up a pool of ElastiCacheIntegrationsSession for an SDK client and install interception.
  *
- * The session completes the authenticated HELLO 3 and aws.config handshakes
+ * Each session completes the authenticated HELLO 3 and aws.config handshakes
  * before middleware is installed, so the first intercepted request sees a
  * ready session.
  */
@@ -273,7 +295,8 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
   service: string,
   endpoint: string,
   options: InitializeOptions,
-): Promise<ElastiCacheIntegrationsHandle> {
+  pending: PendingInstallation,
+): Promise<void> {
   const [host, port] = parseEndpoint(endpoint);
   const authProvider = await buildCacheAuthProvider({
     cacheName: options.cacheName,
@@ -285,16 +308,14 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
     credentials: sdkClient.config.credentials,
     resolvedCredentials: options.resolvedCredentials,
   });
-  const connectorFactory = Object.assign(
-    () =>
-      new ElastiCacheIntegrationsConnector(host, port, {
-        ...options.connectorOptions,
-        authProvider,
-      }),
-    { close: () => authProvider.close() },
-  );
-  let session: ElastiCacheIntegrationsSession;
+  const connectorFactory = () =>
+    new ElastiCacheIntegrationsConnector(host, port, {
+      ...options.connectorOptions,
+      authProvider,
+    });
+  let pool: ElastiCacheIntegrationsSessionPool;
   try {
+    pending.checkOpen();
     const reconnectPolicy = {
       ...(options.fallbackDurationMs === undefined
         ? {}
@@ -302,23 +323,32 @@ async function initialize<TClient extends ElastiCacheIntegrationsCompatibleClien
       connectionTimeoutMs: options.connectionTimeoutMs,
       stalenessDurationMs: options.stalenessDurationMs,
     };
-    session = new ElastiCacheIntegrationsSession(
-      connectorFactory,
-      options.cachePolicyOverrides,
-      reconnectPolicy,
+    // The sessions share the auth provider, which the pool closes once after all of them.
+    const sessions = Array.from(
+      { length: options.connectionPoolSize },
+      () =>
+        new ElastiCacheIntegrationsSession(
+          connectorFactory,
+          options.cachePolicyOverrides,
+          reconnectPolicy,
+        ),
     );
+    pool = new ElastiCacheIntegrationsSessionPool(sessions, () => authProvider.close());
   } catch (error) {
-    // The session owns the auth provider only once it exists.
+    // The pool owns the auth provider only once it exists.
     authProvider.close();
     throw error;
   }
+  pending.onDestroy = () => pool.destroy();
+  // A failed open destroys the sessions and closes the auth provider itself.
+  await pool.open();
   try {
-    await session.open();
-    const handle = new ElastiCacheIntegrationsHandle(sdkClient, session, service);
-    return handle;
+    pending.attach(() => {
+      new ElastiCacheIntegrationsHandle(sdkClient, pool, service);
+    });
   } catch (error) {
     try {
-      session.destroy();
+      pool.destroy();
     } catch {
       // Preserve the initialization error.
     }
@@ -410,75 +440,87 @@ export async function install<TClient extends InstallableClient>(
         "new DynamoDBClient(...) or another @aws-sdk client constructor",
     );
   }
-  if (installedHandle(sdkClient)) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "This AWS SDK client already has ElastiCache Integrations installed; install once per client.",
-    );
-  }
-  for (const [name, value] of [
-    ["endpoint", endpoint],
-    ["cacheName", cacheName],
-  ] as const) {
-    if (value === undefined || value === null || value === "") {
-      throw new ElastiCacheIntegrationsConfigError(`${name} is required`);
+  const pending = new PendingInstallation(sdkClient);
+  try {
+    for (const [name, value] of [
+      ["endpoint", endpoint],
+      ["cacheName", cacheName],
+    ] as const) {
+      if (value === undefined || value === null || value === "") {
+        throw new ElastiCacheIntegrationsConfigError(`${name} is required`);
+      }
+      if (typeof value !== "string") {
+        throw new ElastiCacheIntegrationsConfigError(
+          `${name} must be a string, got ${typeName(value)}`,
+        );
+      }
     }
-    if (typeof value !== "string") {
+    const configuration = resolveClientConfiguration(clientConfiguration);
+    const caCertsPem = caCerts === undefined ? undefined : readCaCerts(caCerts);
+    // botocore names a service by lowercasing its service id and hyphenating spaces; the cache's
+    // predicates match that name, so Node derives it the same way.
+    const service = sdkClient.config.serviceId.toLowerCase().replace(/ /g, "-");
+    let region: string | undefined;
+    let regionError: unknown;
+    try {
+      region = await sdkClient.config.region();
+    } catch (error) {
+      regionError = error;
+    }
+    if (!region) {
       throw new ElastiCacheIntegrationsConfigError(
-        `${name} must be a string, got ${typeName(value)}`,
+        "The AWS SDK client has no region, so the cache's IAM token cannot be signed. " +
+          "Create the client with a region.",
+        regionError === undefined ? undefined : { cause: regionError },
       );
     }
-  }
-  const configuration = resolveClientConfiguration(clientConfiguration);
-  const caCertsPem = caCerts === undefined ? undefined : readCaCerts(caCerts);
-  // botocore names a service by lowercasing its service id and hyphenating spaces; the cache's
-  // predicates match that name, so Node derives it the same way.
-  const service = sdkClient.config.serviceId.toLowerCase().replace(/ /g, "-");
-  let region: string | undefined;
-  let regionError: unknown;
-  try {
-    region = await sdkClient.config.region();
-  } catch (error) {
-    regionError = error;
-  }
-  if (!region) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "The AWS SDK client has no region, so the cache's IAM token cannot be signed. " +
-        "Create the client with a region.",
-      regionError === undefined ? undefined : { cause: regionError },
+    pending.checkOpen();
+    // Resolve once now, so a client with no usable credentials fails here, as it does in Python.
+    // The IAM toolkit would retry the failure past the connection timeout and hide the SDK's error.
+    // A client with no credential provider fails the same way, with the TypeError as the cause.
+    // The first cache token is signed with these credentials, so they are resolved only once.
+    let resolvedCredentials: AwsCredentialIdentity;
+    try {
+      resolvedCredentials = await sdkClient.config.credentials();
+    } catch (error) {
+      throw new ElastiCacheIntegrationsConfigError(
+        "This AWS SDK client carries no credentials, so the cache cannot be authenticated.",
+        { cause: error },
+      );
+    }
+    pending.checkOpen();
+    await initialize(
+      sdkClient,
+      service,
+      endpoint,
+      {
+        cacheName,
+        region,
+        resolvedCredentials,
+        ...(userId === undefined ? {} : { userId }),
+        ...(configuration.iamTokenRefreshDelay === undefined
+          ? {}
+          : { iamTokenRefreshDelay: configuration.iamTokenRefreshDelay }),
+        connectorOptions: {
+          requestTimeout: configuration.requestTimeoutMs,
+          connectionTimeout: configuration.connectionTimeoutMs,
+          verify,
+          ...(caCertsPem === undefined ? {} : { caCerts: caCertsPem }),
+        },
+        ...(configuration.fallbackDurationMs === undefined
+          ? {}
+          : { fallbackDurationMs: configuration.fallbackDurationMs }),
+        connectionTimeoutMs: configuration.connectionTimeoutMs,
+        cachePolicyOverrides: configuration.cachePolicyOverrides,
+        stalenessDurationMs: configuration.stalenessDurationMs,
+        connectionPoolSize: configuration.connectionPoolSize,
+      },
+      pending,
     );
-  }
-  // Resolve once now, so a client with no usable credentials fails here, as it does in Python.
-  // The IAM toolkit would retry the failure past the connection timeout and hide the SDK's error.
-  // A client with no credential provider fails the same way, with the TypeError as the cause.
-  // The first cache token is signed with these credentials, so they are resolved only once.
-  let resolvedCredentials: AwsCredentialIdentity;
-  try {
-    resolvedCredentials = await sdkClient.config.credentials();
   } catch (error) {
-    throw new ElastiCacheIntegrationsConfigError(
-      "This AWS SDK client carries no credentials, so the cache cannot be authenticated.",
-      { cause: error },
-    );
+    pending.checkOpen({ cause: error });
+    throw error;
+  } finally {
+    pending.release();
   }
-  await initialize(sdkClient, service, endpoint, {
-    cacheName,
-    region,
-    resolvedCredentials,
-    ...(userId === undefined ? {} : { userId }),
-    ...(configuration.iamTokenRefreshDelay === undefined
-      ? {}
-      : { iamTokenRefreshDelay: configuration.iamTokenRefreshDelay }),
-    connectorOptions: {
-      requestTimeout: configuration.requestTimeoutMs,
-      connectionTimeout: configuration.connectionTimeoutMs,
-      verify,
-      ...(caCertsPem === undefined ? {} : { caCerts: caCertsPem }),
-    },
-    ...(configuration.fallbackDurationMs === undefined
-      ? {}
-      : { fallbackDurationMs: configuration.fallbackDurationMs }),
-    connectionTimeoutMs: configuration.connectionTimeoutMs,
-    cachePolicyOverrides: configuration.cachePolicyOverrides,
-    stalenessDurationMs: configuration.stalenessDurationMs,
-  });
 }

@@ -311,6 +311,25 @@ describe("PendingRequests", () => {
 });
 
 describe("SocketReader limits", () => {
+  it("rejects a declared length over the limit without reading all of it", async () => {
+    let pulled = 0;
+    const source: SocketChunkSource = {
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from("$9999999999\r\n");
+        // Ends after 100 chunks, so a reader without the limit fails, not hangs.
+        while (pulled < 100) {
+          pulled += 1;
+          yield Buffer.alloc(64);
+        }
+      },
+    };
+    const reader = new SocketReader(source, 64, 1_024);
+
+    await expect(reader.readFrame()).rejects.toThrow("maximum response size");
+    // 1,024 bytes at 64 per read is 16 reads, and one more crosses the limit.
+    expect(pulled).toBeLessThanOrEqual(17);
+  });
+
   it("rejects an oversized frame even when the source yields it as one chunk", async () => {
     const source = sourceFrom([
       Buffer.concat([Buffer.from("$1024\r\n"), Buffer.alloc(1024), Buffer.from("\r\n")]),
@@ -862,6 +881,55 @@ describe("ElastiCacheIntegrationsConnector", () => {
       Buffer.from('{"Item": {}}'),
     ]);
     expect(cache.requests).toHaveLength(2);
+    await connector.close();
+  });
+
+  it("counts requests holding a slot and requests waiting for one", async () => {
+    let requestNumber = 0;
+    const cache = await startCache({
+      responseFn: () => (++requestNumber === 1 ? Reply.requestId(42) : Reply.ok()),
+    });
+    const connector = new ElastiCacheIntegrationsConnector(cache.host, cache.port!, {
+      tls: false,
+      maxPending: 1,
+      requestTimeout: 2_000,
+    });
+    await connector.connect();
+    expect([connector.inFlight, connector.isSaturated]).toEqual([0, false]);
+
+    const first = connector.execute("aws.request", ...requestArgs("first"));
+    await vi.waitFor(() => expect(cache.requests).toHaveLength(1));
+    expect([connector.inFlight, connector.isSaturated]).toEqual([1, true]);
+
+    const second = connector.execute("aws.request", ...requestArgs("second"));
+    await vi.waitFor(() => expect(connector.inFlight).toBe(2));
+
+    cache.sendPush(42);
+    await first;
+    await second;
+    await vi.waitFor(() => expect(connector.inFlight).toBe(0));
+    expect(connector.isSaturated).toBe(false);
+    await connector.close();
+  });
+
+  it("does not count a request that gave up waiting for capacity", async () => {
+    const cache = await startCache({ responseFn: () => Reply.requestId(42) });
+    const connector = new ElastiCacheIntegrationsConnector(cache.host, cache.port!, {
+      tls: false,
+      maxPending: 1,
+      requestTimeout: 2_000,
+    });
+    await connector.connect();
+
+    const first = connector.execute("aws.request", ...requestArgs("first"));
+    first.catch(() => undefined);
+    await vi.waitFor(() => expect(cache.requests).toHaveLength(1));
+    const second = connector.execute("aws.request", ...requestArgs("second"));
+    second.catch(() => undefined);
+    await vi.waitFor(() => expect(connector.inFlight).toBe(2));
+
+    await expect(second).rejects.toBeInstanceOf(ElastiCacheIntegrationsRequestNotSent);
+    expect(connector.inFlight).toBe(1);
     await connector.close();
   });
 

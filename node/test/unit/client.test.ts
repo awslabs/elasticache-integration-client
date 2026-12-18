@@ -9,7 +9,11 @@ import { describe, expect, it, vi } from "vitest";
 import { constructStack } from "@smithy/core/client";
 import type { AwsCredentialIdentityProvider } from "@smithy/types";
 
-import { ElastiCacheIntegrationsConfigError } from "../../src/errors.js";
+import {
+  ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
+} from "../../src/errors.js";
+import type * as middleware from "../../src/middleware.js";
 
 const mocks = vi.hoisted(() => ({
   buildCacheAuthProvider: vi.fn(),
@@ -48,8 +52,8 @@ vi.mock("../../src/session.js", async () => {
   };
 });
 
-vi.mock("../../src/middleware.js", () => ({
-  installedHandle: () => undefined,
+vi.mock("../../src/middleware.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof middleware>()),
   ElastiCacheIntegrationsHandle: class {
     constructor(...args: unknown[]) {
       mocks.handleConstructor(...args);
@@ -60,6 +64,7 @@ vi.mock("../../src/middleware.js", () => ({
 }));
 
 import { install } from "../../src/client.js";
+import { ElastiCacheIntegrationsSessionPool } from "../../src/session-pool.js";
 
 const credentials = {
   accessKeyId: "AKIAEXAMPLE",
@@ -127,7 +132,10 @@ const options = {
   endpoint: "cache.example.com:6379",
   cacheName: "my-cache",
   userId: "iam-user",
-  clientConfiguration: { cachePolicyOverrides: { timeout: 42 }, cacheRequestTimeout: 1234 },
+  clientConfiguration: {
+    cachePolicyOverrides: { timeout: 42 },
+    cacheRequestTimeout: 1234,
+  },
 };
 
 describe("install", () => {
@@ -147,9 +155,7 @@ describe("install", () => {
     });
     const authOptions = mocks.buildCacheAuthProvider.mock.calls[0]![0];
     await expect(authOptions.credentials()).resolves.toBe(credentials);
-    const connectorFactory = mocks.sessionConstructor.mock.calls[0]![0] as (() => unknown) & {
-      close?: () => void;
-    };
+    const connectorFactory = mocks.sessionConstructor.mock.calls[0]![0] as () => unknown;
     connectorFactory();
     expect(mocks.connection).toHaveBeenCalledWith("cache.example.com", 6379, {
       requestTimeout: 1234,
@@ -166,9 +172,60 @@ describe("install", () => {
       },
     );
     expect(mocks.session.open).toHaveBeenCalledOnce();
-    expect(mocks.handleConstructor).toHaveBeenCalledWith(sdkClient, mocks.session, "dynamodb");
+    expect(mocks.handleConstructor).toHaveBeenCalledWith(
+      sdkClient,
+      expect.any(ElastiCacheIntegrationsSessionPool),
+      "dynamodb",
+    );
     expect(mocks.handle.install).toHaveBeenCalledOnce();
   });
+
+  it("opens one session by default", async () => {
+    setup();
+
+    await install({ client: new FakeClient(), endpoint: options.endpoint, cacheName: "my-cache" });
+
+    expect(mocks.sessionConstructor).toHaveBeenCalledOnce();
+    expect(mocks.session.open).toHaveBeenCalledOnce();
+    expect(mocks.buildCacheAuthProvider).toHaveBeenCalledOnce();
+  });
+
+  it("opens connectionPoolSize sessions and closes the shared auth provider once, after them", async () => {
+    setup();
+
+    await install({
+      client: new FakeClient(),
+      ...options,
+      clientConfiguration: { connectionPoolSize: 3 },
+    });
+
+    expect(mocks.sessionConstructor).toHaveBeenCalledTimes(3);
+    expect(mocks.buildCacheAuthProvider).toHaveBeenCalledOnce();
+    const factories = mocks.sessionConstructor.mock.calls.map(([factory]) => factory);
+    expect(new Set(factories).size).toBe(1);
+    const pool = mocks.handleConstructor.mock.calls[0]![1] as { destroy: () => void };
+    pool.destroy();
+    pool.destroy();
+    expect(mocks.session.destroy).toHaveBeenCalledTimes(6);
+    expect(generatedAuthProvider.close).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, "4", null])(
+    "rejects connectionPoolSize %s before connecting",
+    async (value) => {
+      setup();
+
+      await expect(
+        install({
+          client: new FakeClient(),
+          ...options,
+          clientConfiguration: { connectionPoolSize: value as never },
+        }),
+      ).rejects.toThrow("connectionPoolSize must be a whole number of at least 1");
+
+      expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    },
+  );
 
   it("signs the cache token with the client's own credentials", async () => {
     setup();
@@ -191,13 +248,13 @@ describe("install", () => {
     expect(mocks.buildCacheAuthProvider.mock.calls[0]![0].resolvedCredentials).toBe(credentials);
   });
 
-  it("gives session ownership of managed auth", async () => {
+  it("gives the pool ownership of managed auth", async () => {
     setup();
 
     await install({ client: new FakeClient(), ...options });
+    expect(generatedAuthProvider.close).not.toHaveBeenCalled();
 
-    const connectorFactory = mocks.sessionConstructor.mock.calls[0]![0] as { close?: () => void };
-    connectorFactory.close?.();
+    (mocks.handleConstructor.mock.calls[0]![1] as ElastiCacheIntegrationsSessionPool).destroy();
     expect(generatedAuthProvider.close).toHaveBeenCalledOnce();
   });
 
@@ -227,7 +284,11 @@ describe("install", () => {
 
     await install({ client: sdkClient, ...options });
 
-    expect(mocks.handleConstructor).toHaveBeenCalledWith(sdkClient, mocks.session, service);
+    expect(mocks.handleConstructor).toHaveBeenCalledWith(
+      sdkClient,
+      expect.any(ElastiCacheIntegrationsSessionPool),
+      service,
+    );
   });
 
   it.each([
@@ -707,6 +768,58 @@ describe("install", () => {
       stalenessDurationMs: expected,
     });
   });
+
+  it("stops startup when destroy runs before the region resolves", async () => {
+    setup();
+    const sdkClient = new FakeClient();
+    const sdkDestroy = sdkClient.destroy;
+    const installing = install({ client: sdkClient, ...options });
+
+    sdkClient.destroy();
+
+    await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+    await expect(installing).rejects.not.toHaveProperty("cause");
+    expect(sdkDestroy).toHaveBeenCalledOnce();
+    expect(sdkClient.destroy).toBe(sdkDestroy);
+    expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(["resolve", "reject"])(
+    "stops startup when destroy runs while credentials are pending and they later %s",
+    async (outcome) => {
+      setup();
+      const failure = new Error("credential provider failed");
+      let finishCredentials!: () => void;
+      const clientCredentials = vi.fn(
+        () =>
+          new Promise<typeof credentials>((resolve, reject) => {
+            finishCredentials = () => {
+              if (outcome === "resolve") resolve(credentials);
+              else reject(failure);
+            };
+          }),
+      );
+      const sdkClient = new FakeClient({ clientCredentials });
+      const sdkDestroy = sdkClient.destroy;
+      const installing = install({ client: sdkClient, ...options });
+
+      await vi.waitFor(() => expect(clientCredentials).toHaveBeenCalledOnce());
+      sdkClient.destroy();
+      finishCredentials();
+
+      if (outcome === "reject") {
+        await expect(installing).rejects.toMatchObject({
+          cause: expect.objectContaining({ cause: failure }),
+        });
+      } else {
+        await expect(installing).rejects.not.toHaveProperty("cause");
+      }
+      await expect(installing).rejects.toBeInstanceOf(ElastiCacheIntegrationsConnectionError);
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(sdkClient.destroy).toBe(sdkDestroy);
+      expect(mocks.buildCacheAuthProvider).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["auth", "open", "install"])(
     "keeps the supplied client open when %s bring-up fails",

@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsConnectionLost;
 import software.amazon.elasticache.integrations.exception.ElastiCacheIntegrationsProtocolError;
@@ -114,6 +115,45 @@ class SocketReaderTest {
     }
 
     @Test
+    void readFrame_eofPartwayThroughAFrame_throwsElastiCacheIntegrationsConnectionLost() {
+        InputStream input = new ByteArrayInputStream("$5\r\nhe".getBytes(StandardCharsets.UTF_8));
+        SocketReader reader = new SocketReader(input, new PendingRequests(), () -> {});
+
+        ElastiCacheIntegrationsConnectionLost e =
+                assertThrows(ElastiCacheIntegrationsConnectionLost.class, reader::readFrame);
+        assertTrue(e.getMessage().contains("EOF"));
+    }
+
+    @Test
+    void readFrame_largeBulkFrameAfterAConsumedFrame_decodesWhenItsLastByteArrives() {
+        // The stream ends exactly at the end of the bulk string. A reader that waited for the
+        // frame's end counted from the start of the buffer, not from the unconsumed frame, would
+        // wait for bytes that never arrive and report EOF.
+        byte[] body = new byte[100_000];
+        Arrays.fill(body, (byte) 'a');
+        ByteArrayOutputStream stream = new ByteArrayOutputStream();
+        byte[] first = "+x\r\n".getBytes(StandardCharsets.UTF_8);
+        byte[] header = ("$" + body.length + "\r\n").getBytes(StandardCharsets.UTF_8);
+        byte[] crlf = "\r\n".getBytes(StandardCharsets.UTF_8);
+        stream.write(first, 0, first.length);
+        stream.write(header, 0, header.length);
+        stream.write(body, 0, body.length);
+        stream.write(crlf, 0, crlf.length);
+        SocketReader reader =
+                new SocketReader(
+                        new ByteArrayInputStream(stream.toByteArray()),
+                        new PendingRequests(),
+                        () -> {},
+                        1_000_000,
+                        1000);
+
+        assertEquals(
+                "x",
+                new String(((RespSimpleString) reader.readFrame()).getValue(), StandardCharsets.UTF_8));
+        assertArrayEquals(body, ((RespBulkString) reader.readFrame()).getValue());
+    }
+
+    @Test
     void readFrame_ioError_throwsElastiCacheIntegrationsConnectionLost() {
         InputStream input =
                 new InputStream() {
@@ -176,6 +216,45 @@ class SocketReaderTest {
                     "0123456789",
                     new String(((RespSimpleString) reader.readFrame()).getValue(), StandardCharsets.UTF_8));
         }
+    }
+
+    @Test
+    void readFrame_declaredLengthOverMaxSize_stopsReadingAtTheLimit() {
+        // The header promises about 2 GB. The reader must check the limit on every read, not only
+        // when a decode fails, or it would buffer until memory runs out.
+        AtomicInteger reads = new AtomicInteger();
+        byte[] header = "$2000000000\r\n".getBytes(StandardCharsets.UTF_8);
+        InputStream endless =
+                new InputStream() {
+                    private int sent = 0;
+
+                    @Override
+                    public int read() {
+                        throw new UnsupportedOperationException();
+                    }
+
+                    @Override
+                    public int read(byte[] b, int off, int len) {
+                        if (reads.incrementAndGet() > 100) {
+                            return -1; // End of stream, so a reader without the limit fails, not hangs.
+                        }
+                        if (sent < header.length) {
+                            int n = Math.min(len, header.length - sent);
+                            System.arraycopy(header, sent, b, off, n);
+                            sent += n;
+                            return n;
+                        }
+                        Arrays.fill(b, off, off + len, (byte) 'x');
+                        return len;
+                    }
+                };
+        SocketReader reader = new SocketReader(endless, new PendingRequests(), () -> {}, 1024, 64);
+
+        ElastiCacheIntegrationsProtocolError e =
+                assertThrows(ElastiCacheIntegrationsProtocolError.class, reader::readFrame);
+        assertTrue(e.getMessage().contains("exceeded maximum size"));
+        // 1,024 bytes at 64 per read is 16 reads, one more for the header, and one that crosses.
+        assertTrue(reads.get() <= 18, "reads: " + reads.get());
     }
 
     @Test

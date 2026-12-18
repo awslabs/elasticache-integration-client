@@ -12,7 +12,9 @@ The session and the auth provider are faked so no network or credentials are nee
 import datetime
 import gc
 import importlib
+import threading
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import boto3
@@ -23,13 +25,13 @@ from botocore.client import BaseClient
 from botocore.config import Config
 from botocore.credentials import DeferredRefreshableCredentials, RefreshableCredentials
 
-from aws_elasticache_integration_client import ElastiCacheIntegrationsClientConfiguration
+from aws_elasticache_integration_client import ElastiCacheIntegrationsClientConfiguration, hooks
 from aws_elasticache_integration_client.config_policy import DEFAULT_STALENESS_DURATION
 from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsConfigError,
+    ElastiCacheIntegrationsConnectionError,
     ElastiCacheIntegrationsError,
 )
-from aws_elasticache_integration_client.hooks import installed_handle
 
 # aws_elasticache_integration_client/__init__.py re-exports install(), and `aws_elasticache_integration_client.client` is also a submodule name —
 # so load the module object explicitly to patch its globals.
@@ -66,7 +68,7 @@ def test_client_wires_up_the_supplied_client(monkeypatch):
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: MagicMock())
     handles: list = []
     monkeypatch.setattr(
-        client_mod,
+        hooks,
         "ElastiCacheIntegrationsHandle",
         lambda *a, **k: handles.append(a) or MagicMock(),
     )
@@ -95,6 +97,89 @@ def test_client_refuses_a_second_install(monkeypatch):
     assert len(sessions) == 1  # the refused install built nothing
 
 
+def test_client_refuses_a_concurrent_install_before_opening_a_second_session(monkeypatch):
+    auth_builder, _ = _patch_common(monkeypatch)
+    started = threading.Event()
+    finish = threading.Event()
+
+    def build_session(*args, **kwargs):
+        started.set()
+        assert finish.wait(timeout=5)
+        return MagicMock()
+
+    session_builder = MagicMock(side_effect=build_session)
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", session_builder)
+    sdk_client = _sdk_client()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(_call, sdk_client)
+        try:
+            assert started.wait(timeout=5)
+            second = executor.submit(_call, sdk_client)
+            with pytest.raises(ElastiCacheIntegrationsConfigError, match="already has"):
+                second.result(timeout=2)
+        finally:
+            finish.set()
+        assert first.result(timeout=5) is None
+
+    auth_builder.assert_called_once()
+    session_builder.assert_called_once()
+    sdk_client.meta.events.register.assert_called_once()
+    sdk_client.close()
+
+
+@pytest.mark.parametrize("pool_size", [1, 3])
+def test_client_close_during_startup_rejects_install_and_allows_reinstall(monkeypatch, pool_size):
+    _, auth_provider = _patch_common(monkeypatch)
+    started = threading.Barrier(pool_size + 1)
+    finish = threading.Event()
+    interrupted_sessions = [MagicMock() for _ in range(pool_size)]
+    pending_sessions = iter(interrupted_sessions)
+    next_session = MagicMock()
+
+    def build_session(*args, **kwargs):
+        session = next(pending_sessions)
+        started.wait(timeout=5)
+        assert finish.wait(timeout=5)
+        return session
+
+    session_builder = MagicMock(side_effect=build_session)
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", session_builder)
+    sdk_client = _sdk_client()
+    sdk_close = sdk_client.close
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(
+            _call,
+            sdk_client,
+            client_configuration=ElastiCacheIntegrationsClientConfiguration(
+                connection_pool_size=pool_size
+            ),
+        )
+        try:
+            started.wait(timeout=5)
+            sdk_client.close()
+            sdk_close.assert_called_once()
+
+            # A new attempt can attach while the interrupted one is still unwinding.
+            session_builder.side_effect = None
+            session_builder.return_value = next_session
+            _call(sdk_client)
+        finally:
+            finish.set()
+        with pytest.raises(ElastiCacheIntegrationsConnectionError, match="closed during install"):
+            first.result(timeout=5)
+
+    for session in interrupted_sessions:
+        session.close.assert_called_once()
+    auth_provider.close.assert_called_once()
+    sdk_client.meta.events.register.assert_called_once()
+    with pytest.raises(ElastiCacheIntegrationsConfigError, match="already has"):
+        _call(sdk_client)
+    sdk_client.close()
+    next_session.close.assert_called_once()
+
+
 def test_client_can_be_installed_again_after_close(monkeypatch):
     """Closing detaches, so the client is installable again, as an uninstalled one is."""
     _patch_common(monkeypatch)
@@ -111,6 +196,53 @@ def test_client_can_be_installed_again_after_close(monkeypatch):
     _call(sdk_client)  # must not raise
 
 
+def test_close_captured_during_install_closes_the_attached_handle(monkeypatch):
+    _patch_common(monkeypatch)
+    sdk_client = _sdk_client()
+    sdk_close = sdk_client.close
+    session = MagicMock()
+    captured_close = None
+
+    def build_session(*args, **kwargs):
+        nonlocal captured_close
+        captured_close = sdk_client.close
+        return session
+
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
+    _call(sdk_client)
+
+    assert captured_close is not None and captured_close is not sdk_client.close
+    captured_close()
+    session.close.assert_called_once()
+    sdk_close.assert_called_once()
+    sdk_client.meta.events.unregister.assert_called_once()
+    assert sdk_client.close is sdk_close
+
+
+@pytest.mark.parametrize("error_type", [RuntimeError, KeyboardInterrupt])
+def test_client_preserves_the_startup_error_when_closed(monkeypatch, error_type):
+    _, auth_provider = _patch_common(monkeypatch)
+    sdk_client = _sdk_client()
+    error = error_type("interrupted startup")
+
+    def build_session(*args, **kwargs):
+        sdk_client.close()
+        raise error
+
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
+    expected = (
+        ElastiCacheIntegrationsConnectionError if isinstance(error, Exception) else error_type
+    )
+    with pytest.raises(expected) as caught:
+        _call(sdk_client)
+
+    if isinstance(error, Exception):
+        assert caught.value.__cause__ is error
+    else:
+        assert caught.value is error
+    auth_provider.close.assert_called_once()
+
+
 def test_client_closes_the_session_when_installing_the_hook_fails(monkeypatch):
     """A session owns a connection and background threads; a failed install must not leak them."""
     _, auth_provider = _patch_common(monkeypatch)
@@ -120,13 +252,13 @@ def test_client_closes_the_session_when_installing_the_hook_fails(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("hook install failed")
 
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", boom)
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", boom)
 
     with pytest.raises(RuntimeError):
         _call(_sdk_client())
 
     session.close.assert_called_once()
-    auth_provider.close.assert_called()
+    auth_provider.close.assert_called_once()
 
 
 def test_client_keeps_the_supplied_client_open_when_bringup_fails(monkeypatch):
@@ -144,13 +276,17 @@ def test_client_keeps_the_supplied_client_open_when_bringup_fails(monkeypatch):
 
     sdk_client.close.assert_not_called()
     auth_provider.close.assert_called_once()
+    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: MagicMock())
+    _call(sdk_client)
+    sdk_client.meta.events.register.assert_called_once()
+    sdk_client.close()
 
 
 def test_client_signs_the_cache_token_with_the_clients_own_credentials(monkeypatch):
     """No session anywhere: the credentials the client signs with are the ones the cache gets."""
     auth_builder, _ = _patch_common(monkeypatch)
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     _call(
         _sdk_client(),
@@ -184,7 +320,7 @@ def test_client_signs_the_cache_token_for_the_clients_region(monkeypatch):
     """The client's own region is the one its requests are signed for."""
     auth_builder, _ = _patch_common(monkeypatch)
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     _call(_sdk_client("ap-southeast-2"))
 
@@ -215,21 +351,18 @@ def test_closing_the_client_closes_the_shared_auth_provider_once_after_every_ses
         session.close.side_effect = lambda: events.append("session")
         return session
 
-    pools: list = []
     auth_provider.close.side_effect = lambda: events.append("auth")
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
-    monkeypatch.setattr(
-        client_mod, "ElastiCacheIntegrationsHandle", lambda _, pool: pools.append(pool)
-    )
+    sdk_client = _sdk_client()
 
     _call(
-        _sdk_client(),
+        sdk_client,
         client_configuration=ElastiCacheIntegrationsClientConfiguration(connection_pool_size=3),
     )
-    pools[0].close()
+    sdk_client.close()
     assert events == ["session", "session", "session", "auth"]
 
-    pools[0].close()
+    sdk_client.close()
     assert events.count("auth") == 1
 
 
@@ -248,7 +381,7 @@ def test_closing_the_client_closes_the_shared_auth_provider_once_after_every_ses
 def test_client_rejects_clients_it_cannot_use(monkeypatch, sdk_client):
     _patch_common(monkeypatch)
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: MagicMock())
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         client_mod.install(client=sdk_client, endpoint="cache:6379", cache_name="c")
@@ -271,12 +404,14 @@ def test_client_rejects_an_unusable_endpoint_or_cache_name(monkeypatch, option, 
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: sessions.append(k)
     )
     sdk_client = _sdk_client()
+    sdk_close = sdk_client.close
 
     with pytest.raises(ElastiCacheIntegrationsConfigError, match=message):
         _call(sdk_client, **{option: value})
 
     assert sessions == []
-    assert installed_handle(sdk_client) is None
+    assert sdk_client.close is sdk_close
+    sdk_client.meta.events.register.assert_not_called()
 
 
 @pytest.mark.parametrize("requested,expected", [(None, 5000), (1250, 1250)])
@@ -290,7 +425,7 @@ def test_client_passes_cache_request_timeout_to_connector_factory(monkeypatch, r
         return MagicMock()
 
     monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsSession", build_session)
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     kwargs = (
         {}
@@ -327,7 +462,7 @@ def test_client_passes_the_cache_policy_timeout_to_the_session(monkeypatch, kwar
     monkeypatch.setattr(
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
     )
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     _call(_sdk_client(), **kwargs)
 
@@ -341,7 +476,7 @@ def test_client_passes_connection_timeout_to_the_session(monkeypatch, requested,
     monkeypatch.setattr(
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
     )
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     configuration = (
         ElastiCacheIntegrationsClientConfiguration()
@@ -394,7 +529,7 @@ def test_client_passes_the_fallback_duration_to_the_session(monkeypatch):
     monkeypatch.setattr(
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
     )
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     _call(
         _sdk_client(),
@@ -410,7 +545,7 @@ def test_client_passes_cache_policy_overrides_to_the_session(monkeypatch):
     monkeypatch.setattr(
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
     )
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     overrides = {"cached_tables": ["t"]}
     _call(
@@ -429,7 +564,7 @@ def test_client_copies_cache_policy_overrides_before_passing_them_to_the_session
     monkeypatch.setattr(
         client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
     )
-    monkeypatch.setattr(client_mod, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
 
     overrides = {"cached_tables": ["t"]}
     _call(

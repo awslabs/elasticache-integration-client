@@ -13,6 +13,7 @@ import { createServer, type Server } from "node:http";
 import { install } from "../../src/index.js";
 import {
   ElastiCacheIntegrationsConfigError,
+  ElastiCacheIntegrationsConnectionError,
   ElastiCacheIntegrationsConnectionLost,
 } from "../../src/errors.js";
 import { MockCache, Reply } from "../mock-cache.js";
@@ -112,6 +113,7 @@ describe("public client", () => {
       endpoint: cache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     });
 
     const preCacheRequests: HttpRequest[] = [];
@@ -217,6 +219,7 @@ describe("public DynamoDB client", () => {
       endpoint: cache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     });
 
     const preCacheRequests: HttpRequest[] = [];
@@ -318,7 +321,7 @@ describe("public DynamoDB client", () => {
     }
   });
 
-  it("refuses a second install and keeps serving through the first", async () => {
+  it("refuses a second install during and after startup and keeps serving through the first", async () => {
     const onceCache = new MockCache({
       tls: true,
       config: { predicates: [{ expr: "operation == 'GetItem'", vars: {} }] },
@@ -341,6 +344,7 @@ describe("public DynamoDB client", () => {
       endpoint: onceCache.endpoint,
       cacheName: "test-cache",
       caCerts: CA_CERTS,
+      clientConfiguration: { connectionPoolSize: 1 },
     };
     const getItem = () =>
       dynamodb.send(
@@ -348,11 +352,20 @@ describe("public DynamoDB client", () => {
       );
 
     try {
-      await install(installOptions);
+      const [first, second] = await Promise.allSettled([
+        install(installOptions),
+        install(installOptions),
+      ]);
+      expect(first.status).toBe("fulfilled");
+      expect(second).toMatchObject({
+        status: "rejected",
+        reason: expect.any(ElastiCacheIntegrationsConfigError),
+      });
+      expect(onceCache.cacheCommandLog).toEqual(["hello", "aws.config"]);
       const install2 = install(installOptions);
       await expect(install2).rejects.toBeInstanceOf(ElastiCacheIntegrationsConfigError);
       await expect(install2).rejects.toThrow("already has ElastiCache Integrations installed");
-      // The refused install opened no second connection.
+      // The later refused install also opened no connection.
       expect(onceCache.cacheCommandLog).toEqual(["hello", "aws.config"]);
 
       await expect(getItem()).resolves.toMatchObject({ Item: { id: { S: "value" } } });
@@ -366,6 +379,115 @@ describe("public DynamoDB client", () => {
     } finally {
       dynamodb.destroy();
       await onceCache.stop();
+    }
+  });
+
+  it.each([1, 3])(
+    "rejects installation when destroy runs during %s cache handshakes",
+    async (connectionPoolSize) => {
+      const cache = new MockCache({ tls: true, failure: "hang", failureCommand: "hello" });
+      await cache.start();
+      const dynamodb = new DynamoDBClient({
+        region: "us-east-1",
+        credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+      });
+      const sdkDestroy = dynamodb.destroy;
+      try {
+        const installing = install({
+          client: dynamodb,
+          endpoint: cache.endpoint,
+          cacheName: "test-cache",
+          caCerts: CA_CERTS,
+          clientConfiguration: { connectionPoolSize },
+        });
+        const rejection = expect(installing).rejects.toBeInstanceOf(
+          ElastiCacheIntegrationsConnectionError,
+        );
+        await vi.waitFor(() =>
+          expect(cache.cacheCommandLog).toEqual(Array(connectionPoolSize).fill("hello")),
+        );
+        dynamodb.destroy();
+        await rejection;
+        await vi.waitFor(() => expect(cache.activeConnectionCount).toBe(0));
+        expect(dynamodb.destroy).toBe(sdkDestroy);
+        expect(dynamodb.middlewareStack.remove("elastiCacheIntegrations")).toBe(false);
+      } finally {
+        dynamodb.destroy();
+        await cache.stop();
+      }
+    },
+  );
+
+  it("tears down the cache through destroy captured during install", async () => {
+    const cache = new MockCache({ tls: true });
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      credentials: { accessKeyId: "AKIAEXAMPLE", secretAccessKey: "secret-example" },
+    });
+    const sdkDestroy = vi.spyOn(dynamodb, "destroy");
+    const requestHandler = dynamodb.config.requestHandler;
+
+    await cache.start();
+    try {
+      const installing = install({
+        client: dynamodb,
+        endpoint: cache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+      });
+      const destroyDuringInstall = dynamodb.destroy;
+      await installing;
+      expect(cache.activeConnectionCount).toBe(1);
+
+      destroyDuringInstall();
+      destroyDuringInstall();
+
+      expect(sdkDestroy).toHaveBeenCalledOnce();
+      expect(dynamodb.destroy).toBe(sdkDestroy);
+      expect(dynamodb.config.requestHandler).toBe(requestHandler);
+      expect(dynamodb.middlewareStack.identify().join("\n")).not.toContain(
+        "elastiCacheIntegrations",
+      );
+      await vi.waitFor(() => expect(cache.activeConnectionCount).toBe(0));
+    } finally {
+      dynamodb.destroy();
+      await cache.stop();
+    }
+  });
+
+  it.each([
+    [undefined, 1],
+    [1, 1],
+    [5, 5],
+  ])("with connectionPoolSize %s opens %s connections to the cache", async (size, connections) => {
+    const poolCache = new MockCache({ tls: true });
+    await poolCache.start();
+    const dynamodb = new DynamoDBClient({
+      region: "us-east-1",
+      endpoint: "http://127.0.0.1:1",
+      credentials: {
+        accessKeyId: "AKIAEXAMPLE",
+        secretAccessKey: "secret-example",
+        sessionToken: "token-example",
+      },
+    });
+
+    try {
+      await install({
+        client: dynamodb,
+        endpoint: poolCache.endpoint,
+        cacheName: "test-cache",
+        caCerts: CA_CERTS,
+        ...(size === undefined ? {} : { clientConfiguration: { connectionPoolSize: size } }),
+      });
+
+      expect(poolCache.connectionCount).toBe(connections);
+      expect(poolCache.cacheCommandLog.filter((command) => command === "hello")).toHaveLength(
+        connections,
+      );
+    } finally {
+      dynamodb.destroy();
+      await poolCache.stop();
     }
   });
 
