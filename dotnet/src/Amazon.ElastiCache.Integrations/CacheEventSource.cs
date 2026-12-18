@@ -26,4 +26,7 @@ internal sealed class CacheEventSource : EventSource
     [Event(3, Level = EventLevel.Error,
         Message = "Reconnect rejected: the cache policy contains an unevaluable predicate. The client will continue to retry the connection.")]
     public void ReconnectConfigUnevaluable() => WriteEvent(3);
+
+    [Event(4, Level = EventLevel.Warning, Message = "Ignoring predicate variable '{0}': reserved context name")]
+    public void ReservedPredicateVariable(string name) => WriteEvent(4, name);
 }

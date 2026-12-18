@@ -133,7 +133,9 @@ Set these properties on `ElastiCacheIntegrationsOverrides` and pass it as `Cache
 
 ## Request routing
 
-The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. The client ignores policy variables that reuse a request field name (`service`, `operation`, `method`, `url`, `headers`, or `body`). An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+The cache supplies CEL predicates that determine which DynamoDB operations and requests it serves. One predicate must match. An evaluation error makes that predicate a non-match. An invalid predicate causes startup to fail or leaves the last confirmed config in force during refresh. Cache misses are resolved by ElastiCache and delivered to the SDK as deferred responses.
+
+CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client logs a warning when it ignores a policy variable with a reserved name. The event is `ReservedPredicateVariable`.
 
 Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
 
@@ -215,7 +217,7 @@ The client verifies the cache's TLS certificate and hostname before signing in. 
 
 ## Logging
 
-The client emits error events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The error events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
 
 ## Cache runtime
 
