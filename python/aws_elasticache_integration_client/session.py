@@ -117,7 +117,9 @@ class ElastiCacheIntegrationsSession:
         policy: ReconnectPolicy | None = None,
         config_policy: ConfigPolicy | None = None,
         close_callback: Callable[[], None] | None = None,
-        open_connection: Callable[[ConnectionManager], None] = ConnectionManager.init_connection,
+        track_init_connection: Callable[
+            [ConnectionManager], None
+        ] = ConnectionManager.init_connection,
     ) -> None:
         """Create a session and open its connection, so it is ready to serve requests.
 
@@ -130,8 +132,9 @@ class ElastiCacheIntegrationsSession:
             config_policy: How long the resolved config stays trusted while refreshes are failing;
                 see :class:`~aws_elasticache_integration_client.config_policy.ConfigPolicy`. ``None`` uses the defaults.
             close_callback: Optional owned-resource cleanup run once when the session closes.
-            open_connection: Opens the manager's first connection. Installation uses this to
-                make the opening manager reachable by the SDK client's close().
+            track_init_connection: Runs the manager's startup. Installation uses this to track
+                the manager until its first connection is ready so the SDK client's close() can
+                cancel startup.
 
         Raises:
             ElastiCacheIntegrationsError: The connection could not be opened; see
@@ -156,7 +159,7 @@ class ElastiCacheIntegrationsSession:
         self._close_callback_called = False
         self._connection_manager = ConnectionManager(connector_factory, self._configure, policy)
         try:
-            open_connection(self._connection_manager)
+            track_init_connection(self._connection_manager)
             self._config_refresher = Refresher(
                 self._config.refresh_interval,
                 self._refresh_once,

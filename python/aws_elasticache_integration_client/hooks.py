@@ -183,7 +183,7 @@ class PendingInstallation:
         if error is not None and error is not cause:
             raise error from cause
 
-    def open_connection(self, manager: ConnectionManager) -> None:
+    def track_init_connection(self, manager: ConnectionManager) -> None:
         """Make each opening connection reachable by close() until startup finishes."""
         with _INSTALL_LOCK:
             self._check_open()

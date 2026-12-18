@@ -874,6 +874,24 @@ def test_close_interrupts_startup_backoff(monkeypatch):
     connector.connect.assert_called_once_with()
 
 
+def test_close_before_startup_publication_discards_candidate(monkeypatch):
+    connector = mock_connector()
+    manager = connection_manager.ConnectionManager(lambda: connector, lambda _: None, FAST)
+
+    def open_connection(_timeout):
+        manager.close()
+        return connector
+
+    monkeypatch.setattr(manager, "_open_connection", open_connection)
+
+    with pytest.raises(ElastiCacheIntegrationsConnectionError, match="manager is closed"):
+        manager.init_connection()
+
+    assert manager.state is ConnectionState.CLOSED
+    assert manager.connector is None
+    connector.close.assert_called_once_with()
+
+
 def _unused_port() -> tuple[str, int]:
     """An address with nothing listening on it, so connecting to it is refused."""
     with socket.socket() as sock:
