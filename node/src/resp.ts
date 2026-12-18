@@ -64,7 +64,15 @@ const AGGREGATE_PREFIXES = new Set(["*", ">", "%"]);
 
 /** Raised by `decodeResp` when the buffer holds only a partial frame (need more bytes). */
 export class IncompleteFrame extends Error {
-  constructor(message: string) {
+  /**
+   * @param neededEnd The index just past the frame's last byte in the decoded buffer, once the
+   *   decoder knows it, so a reader can wait for that many bytes before it decodes again. 0 when
+   *   the decoder does not know yet.
+   */
+  constructor(
+    message: string,
+    readonly neededEnd = 0,
+  ) {
     super(message);
     this.name = new.target.name;
   }
@@ -161,7 +169,7 @@ function decodeBulkString(data: Buffer, header: Buffer, afterHeader: number): [R
   const end = afterHeader + length;
   if (end + CRLF.length > data.length) {
     // body + trailing CRLF not all present yet
-    throw new IncompleteFrame("bulk string body incomplete");
+    throw new IncompleteFrame("bulk string body incomplete", end + CRLF.length);
   }
   if (!data.subarray(end, end + CRLF.length).equals(CRLF)) {
     throw new ElastiCacheIntegrationsProtocolError("Malformed RESP bulk string terminator");
