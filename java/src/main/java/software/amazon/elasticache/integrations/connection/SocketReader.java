@@ -233,8 +233,10 @@ public class SocketReader {
      * @throws ElastiCacheIntegrationsProtocolError if the response exceeds max size
      */
     public RespValue readFrame() {
+        // How many bytes the frame needs once its end is known. Decoding sooner would fail again.
+        long neededBytes = 0;
         while (true) {
-            if (length > consumedOffset) {
+            if (length > consumedOffset && length - consumedOffset >= neededBytes) {
                 try {
                     DecodeResult result = RespCodec.decode(buffer, consumedOffset, length);
                     // A frame that arrived whole in one read never reaches the check below.
@@ -247,14 +249,15 @@ public class SocketReader {
                     }
                     return result.getValue();
                 } catch (IncompleteFrame e) {
-                    // Everything unconsumed is a prefix of one unfinished frame, so this caps a
-                    // single reply, not the pipelined replies buffered with it.
-                    if (length - consumedOffset > maxResponseSize) {
-                        throw responseTooLarge();
-                    }
+                    neededBytes = e.getNeededEnd() > 0 ? e.getNeededEnd() - consumedOffset : 0;
                 }
             }
 
+            // Everything unconsumed is a prefix of one unfinished frame, so this caps a single
+            // reply, not the pipelined replies buffered with it.
+            if (length - consumedOffset > maxResponseSize) {
+                throw responseTooLarge();
+            }
             ensureCapacity(readSize);
             int bytesRead;
             try {

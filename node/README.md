@@ -51,6 +51,8 @@ The only change to your application is the `install()` call; see [Configuration]
 
 `install()` connects to the cache before it resolves. If it cannot connect or [authenticate](#authentication), it rejects, and the client keeps working without the cache.
 
+A second `install()` on the same client rejects with `ElastiCacheIntegrationsConfigError` while installation is in progress or the cache is attached. If you call `destroy()` during startup, installation rejects with `ElastiCacheIntegrationsConnectionError` and cleans up the cache resources.
+
 ## How it works
 
 - **You choose what is cached.** Requests for the tables and operations you choose go through the cache; everything else goes to DynamoDB as it would without ElastiCache Integrations. See [Request routing](#request-routing).
@@ -104,6 +106,7 @@ Fields of `clientConfiguration` (type `ElastiCacheIntegrationsClientConfiguratio
 | `cachePolicyOverrides` | none     | What to cache and for how long. See [Cache policy overrides](#cache-policy-overrides).                                                                                                 |
 | `cachePolicyTimeout`   | 3600     | How long, in seconds, the client keeps using a cache policy the cache has not confirmed. See [Cache policy timeout](#cache-policy-timeout).                                            |
 | `iamTokenRefreshDelay` | 300      | How long, in seconds, after a token is issued a replacement is signed in the background. 1 to 879. See [Authentication](#authentication).                                              |
+| `connectionPoolSize`   | 1        | How many connections to the cache the client opens, as a whole number of at least 1. See [Connections](#connections).                                                                  |
 
 ### Cache policy overrides
 
@@ -157,6 +160,16 @@ Requests for the tables and operations you choose in [`cachePolicyOverrides`](#c
 
 CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers`, and `body` for request values. The client logs a warning when it ignores a policy variable with a reserved name.
 
+## Connections
+
+The client opens [`connectionPoolSize`](#configuration) connections to the cache, 1 by default. Each request goes to the less busy of two connections picked at random, and a connection that is connected beats one that is not. Each connection allows 100 requests in flight, so the client allows `connectionPoolSize` × 100 in total. When the connection picked is full, the request goes to the least busy connection that is connected.
+
+More connections do not help in Node.js. One event loop thread runs every connection, so more connections add timers, TLS connections and IAM sign-ins without adding capacity. A small request still waits behind a large reply that is being read, because the same thread reads both, so extra connections do not shorten that wait either. Keep the default of 1 for the highest throughput.
+
+Each connection reconnects, refreshes its [cache policy](#cache-policy-timeout) and signs in again on its own, and each has two background timers for the refresh and the sign-in. A request goes to a connection that is down only when every connection is down, and then follows [Reconnection and fallback](#reconnection-and-fallback). A change to the cache policy reaches each connection at its next refresh, so for a short time some connections may use the old policy.
+
+`install()` opens all the connections at the same time. If any one of them fails, `install()` closes them all and rejects with that failure, as [at startup](#reconnection-and-fallback) with one connection.
+
 ## Cache policy timeout
 
 The client confirms its cache policy with the cache periodically. If those confirmations fail, the client keeps using the last policy the cache confirmed. [`cachePolicyTimeout`](#configuration) limits how long: once a refresh fails after that much time without a confirmation, the client drops the connection and reconnects, which fetches a fresh policy. Meanwhile requests follow [Reconnection and fallback](#reconnection-and-fallback). A successful refresh restarts the window, so a healthy connection is never dropped.
@@ -164,6 +177,8 @@ The client confirms its cache policy with the cache periodically. If those confi
 ## Reconnection and fallback
 
 **When the connection is lost.** The client starts reconnecting at once, in the background, even if the application is idle. Each attempt opens a new TLS connection, signs in with the current [IAM token](#authentication) and gets the current [cache policy](#request-routing). Attempts back off and continue until one succeeds or the client is destroyed.
+
+The periodic cache policy and authentication schedules continue across reconnects and skip work while there is no live connection. If the cache supplies a different policy refresh interval during reconnect, it applies to delays scheduled after the current wait.
 
 **Requests during an outage.** A request the cache would serve first waits for the connection to come back, up to [`connectionTimeout`](#configuration). This wait is per outage, not per request: a request that arrives later in the same outage waits only for what is left of it. If the connection comes back in time, the request is served from the cache.
 

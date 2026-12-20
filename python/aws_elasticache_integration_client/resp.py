@@ -64,7 +64,16 @@ RespValue = (
 
 
 class IncompleteFrame(Exception):
-    """Raised by :func:`decode_resp` when the buffer holds only a partial frame (need more bytes)."""
+    """Raised by :func:`decode_resp` when the buffer holds only a partial frame (need more bytes).
+
+    ``needed_end`` is the index just past the frame's last byte in the decoded buffer, once the
+    decoder knows it, so a reader can wait for that many bytes before it decodes again. It is 0
+    when the decoder does not know yet.
+    """
+
+    def __init__(self, message: str, needed_end: int = 0) -> None:
+        super().__init__(message)
+        self.needed_end = needed_end
 
 
 def encode_resp(command: str, *args: bytes) -> bytes:
@@ -135,7 +144,7 @@ def _decode_bulk_string(
         return None, after_header
     end = after_header + length
     if end + 2 > len(data):  # body + trailing CRLF not all present yet
-        raise IncompleteFrame("bulk string body incomplete")
+        raise IncompleteFrame("bulk string body incomplete", end + 2)
     if data[end : end + 2] != _CRLF:  # a wrong length would return a cut body and desync
         # The bytes found there come from the response body, so they stay out of the message.
         raise ElastiCacheIntegrationsProtocolError(

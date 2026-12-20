@@ -100,6 +100,10 @@ internal sealed class RoutingPredicates
                 {
                     variables[property.Name] = ToCelValue(property.Value);
                 }
+                else
+                {
+                    CacheEventSource.Log.ReservedPredicateVariable(property.Name);
+                }
             }
         }
 

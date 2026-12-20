@@ -172,6 +172,25 @@ describe("RESP codec", () => {
     expect(() => decodeResp(partial)).toThrow(IncompleteFrame);
   });
 
+  it("reports where a frame ends once a bulk string's length is known", () => {
+    const neededEnd = (partial: Buffer): number => {
+      try {
+        decodeResp(partial);
+      } catch (error) {
+        if (error instanceof IncompleteFrame) return error.neededEnd;
+      }
+      throw new Error("expected IncompleteFrame");
+    };
+
+    // `$5\r\nhello\r\n` is 11 bytes, and the decoder knows that from the header on.
+    expect(neededEnd(Buffer.from(`$5${CRLF}hell`))).toBe(11);
+    // Inside an array this is the end of the unfinished bulk string, not of the array.
+    expect(neededEnd(Buffer.from(`*2${CRLF}$3${CRLF}abc${CRLF}$5${CRLF}he`))).toBe(24);
+    // Without a bulk string length there is nothing to report yet.
+    expect(neededEnd(Buffer.from("$5"))).toBe(0);
+    expect(neededEnd(Buffer.from(`*2${CRLF}:1${CRLF}`))).toBe(0);
+  });
+
   it("decodes a RESP3 null", () => {
     // Decodes the _ null frame to null.
     expect(decodeResp(Buffer.from(`_${CRLF}`))).toEqual([null, 3]);
