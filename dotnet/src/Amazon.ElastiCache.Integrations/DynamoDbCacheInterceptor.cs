@@ -41,7 +41,7 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
         // credentials, such as one from another client created from the same configuration, goes to
         // DynamoDB as signed, so IAM authorizes it for its own identity. The Java client does the same
         // for a request that overrides its credentials.
-        if (!await IsSignedWithCacheCredentialsAsync(request).ConfigureAwait(false))
+        if (!await IsSignedWithCacheCredentialsAsync(request, cancellationToken).ConfigureAwait(false))
         {
             if (CacheEventSource.ShouldReport(Interlocked.Increment(ref _otherCredentialRequests)))
             {
@@ -92,7 +92,7 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
         return cached is null ? null : ToHttpResponse(cached, request);
     }
 
-    private async ValueTask<bool> IsSignedWithCacheCredentialsAsync(HttpRequestMessage request)
+    private async ValueTask<bool> IsSignedWithCacheCredentialsAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (SigningAccessKey(request) is not { } accessKey)
         {
@@ -105,9 +105,10 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
             var current = await credentials.GetCredentialsAsync().ConfigureAwait(false);
             return string.Equals(current?.AccessKey, accessKey, StringComparison.Ordinal);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            // The SDK signed the request, so it can still send it to DynamoDB.
+            // The SDK signed the request, so it can still send it to DynamoDB. A provider's own
+            // timeout can surface as a cancellation that the caller did not request.
             return false;
         }
     }

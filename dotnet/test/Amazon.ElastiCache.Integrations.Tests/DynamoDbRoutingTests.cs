@@ -631,6 +631,29 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(1, origin.Calls);
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendsARequestToDynamoDBWhenTheCacheCredentialsCannotBeRead(bool canceled)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var credentials = new FailingCredentials(() => canceled
+            ? new TaskCanceledException("The credentials endpoint timed out.")
+            : new InvalidOperationException("The credentials endpoint failed."));
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = 0 };
+        await using var client = await OpenAsync(server, root, origin, AllowAll, config: config, credentials: credentials);
+        credentials.Fail();
+
+        // This client signs with its own copy of the cache's keys, so only the cache's read fails.
+        using var signer = new AmazonDynamoDBClient(CacheCredentials(), config);
+        Assert.Equal("origin", (await signer.GetItemAsync(Get("Cached"), cancellationToken)).Item["Artist"].S);
+        Assert.Equal(1, origin.Calls);
+        Assert.True(origin.Signed);
+    }
+
     [Theory]
     [InlineData("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/dynamodb/aws4_request, SignedHeaders=host, Signature=0", "AKIDEXAMPLE")]
     [InlineData("AWS4-HMAC-SHA256 Credential=/20261218/us-east-1/dynamodb/aws4_request, Signature=0", null)]
@@ -706,10 +729,10 @@ public sealed class DynamoDbRoutingTests
     private static async Task<ElastiCacheIntegrationsDynamoDBClient> OpenAsync(
         MockCache server, X509Certificate2 root, Origin origin, string resolvedConfig,
         ElastiCacheIntegrationsReconnectPolicy? reconnect = null, int retries = 0, int requestTimeoutMs = 5000,
-        int maxPending = 100, AmazonDynamoDBConfig? config = null)
+        int maxPending = 100, AmazonDynamoDBConfig? config = null, AWSCredentials? credentials = null)
     {
         var startup = ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
-            CacheCredentials(),
+            credentials ?? CacheCredentials(),
             config ?? new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = retries, RetryMode = RequestRetryMode.Standard },
             CacheOptions(server, root, reconnect, requestTimeoutMs, maxPending), origin, TestContext.Current.CancellationToken);
         await ReadConfigRequestAsync(server);
@@ -718,6 +741,20 @@ public sealed class DynamoDbRoutingTests
     }
 
     private static SessionAWSCredentials CacheCredentials() => new("test-access-key", "test-secret-key", "test-session-token");
+
+    /// <summary>The cache credentials until <see cref="Fail"/>, which makes every later read throw.</summary>
+    private sealed class FailingCredentials(Func<Exception> failure) : AWSCredentials
+    {
+        private volatile bool _failing;
+
+        public void Fail() => _failing = true;
+
+        public override ImmutableCredentials GetCredentials() =>
+            _failing ? throw failure() : CacheCredentials().GetCredentials();
+
+        public override Task<ImmutableCredentials> GetCredentialsAsync() =>
+            _failing ? Task.FromException<ImmutableCredentials>(failure()) : CacheCredentials().GetCredentialsAsync();
+    }
 
     private static ElastiCacheIntegrationsClientOptions CacheOptions(MockCache server, X509Certificate2 root,
         ElastiCacheIntegrationsReconnectPolicy? reconnect = null, int requestTimeoutMs = 5000, int maxPending = 100) => new()
