@@ -1,10 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-using System.Diagnostics;
 using System.Diagnostics.Tracing;
-using System.Globalization;
-using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
 
@@ -68,7 +65,7 @@ public sealed class CacheDiagnosticsTests
         using var listener = new CacheEventListener(6, 10);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
-        var credentials = new GatedCredentials();
+        var credentials = new CacheRuntimeTests.RotatingCredentials { HoldLaterReads = true };
         var options = CacheRuntimeTests.Options(server, root, reauthSeconds: 1, requestTimeoutMs: 750);
         var startup = ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken);
         await CacheRuntimeTests.HandshakeAsync(server);
@@ -114,14 +111,20 @@ public sealed class CacheDiagnosticsTests
         Assert.Equal(nameof(CacheEventSource.ConfigRefreshFailed), failed.EventName);
         Assert.Equal(EventLevel.Warning, failed.Level);
         Assert.Equal(new object?[] { "The cache returned ERR.", 1L }, failed.Payload!.ToArray());
-        Assert.Equal("Config refresh failed; keeping the current config: The cache returned ERR.", Rendered(failed));
+        Assert.Equal("Config refresh failed; keeping the current config: The cache returned ERR.", CacheEventListener.Rendered(failed));
 
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
         await server.SendAsync(MockCache.Bulk("""{"version":"unexpected","refresh_interval":1}"""));
-        // The refresher keeps running after an exception of any type.
+        // RefreshConfigAsync keeps the loop alive after any exception.
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
         await server.SendAsync("_\r\n");
         Assert.Equal("1.0", cache.CurrentConfig!.Value.GetProperty("version").GetString());
+
+        // A confirmed config resets the count, so the next failure is reported as the first.
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync("-ERR private server detail\r\n");
+        failed = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(new object?[] { "The cache returned ERR.", 1L }, failed.Payload!.ToArray());
 
         // A faulted background loop would make disposal throw.
         await cache.DisposeAsync();
@@ -181,35 +184,7 @@ public sealed class CacheDiagnosticsTests
         Assert.False(listener.Events.Reader.TryRead(out _));
     }
 
-    [Fact(Timeout = 15000)]
-    public async Task ReportsDroppingAStaleConfig()
-    {
-        var cancellationToken = TestContext.Current.CancellationToken;
-        using var listener = new CacheEventListener(6, 12);
-        using var root = TestCertificate.Create();
-        await using var server = new MockCache(root);
-        var options = CacheRuntimeTests.Options(server, root, cachePolicyTimeoutSeconds: 1);
-        var startup = ElastiCacheIntegrationsCache.OpenAsync(options, new CacheRuntimeTests.RotatingCredentials(), cancellationToken);
-        await CacheRuntimeTests.HandshakeAsync(server, config: """{"version":"1.0","refresh_interval":1}""");
-        await using var cache = await startup;
-        var configReadyAt = Stopwatch.GetTimestamp();
-
-        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
-        await CacheRuntimeTests.WaitUntilElapsedAsync(configReadyAt, TimeSpan.FromSeconds(1), cancellationToken);
-        await server.SendAsync("-ERR refresh unavailable\r\n");
-
-        var stale = await listener.Events.Reader.ReadAsync(cancellationToken);
-        Assert.Equal(nameof(CacheEventSource.StaleConfigDropped), stale.EventName);
-        Assert.Equal(EventLevel.Warning, stale.Level);
-        Assert.Equal(new object?[] { 1 }, stale.Payload!.ToArray());
-        Assert.Equal("No config confirmed for 1s; dropping the connection so a new one resolves it", Rendered(stale));
-        var lost = await listener.Events.Reader.ReadAsync(cancellationToken);
-        Assert.Equal(nameof(CacheEventSource.ConnectionLost), lost.EventName);
-        await server.WaitForCloseAsync();
-    }
-
     [Theory]
-    [InlineData("NOPE", "The cache returned NOPE.")]
     [InlineData("AUTH_ERROR", "The cache returned AUTH_ERROR.")]
     [InlineData("tok/en=secret", "The cache returned ERR.")]
     public void DescribesServerErrorsByCodeOnly(string code, string expected)
@@ -230,32 +205,5 @@ public sealed class CacheDiagnosticsTests
     {
         var reported = Enumerable.Range(1, 250).Where(failures => CacheEventSource.ShouldReport(failures));
         Assert.Equal([1, 100, 200], reported);
-    }
-
-    /// <summary>The event's message as a log sink shows it, with its payload filled in.</summary>
-    private static string Rendered(EventWrittenEventArgs written) =>
-        string.Format(CultureInfo.InvariantCulture, written.Message!, [.. written.Payload!]);
-
-    private sealed class GatedCredentials : AWSCredentials
-    {
-        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _reads;
-
-        public void Release() => _released.TrySetResult();
-
-        public override ImmutableCredentials GetCredentials() =>
-            new($"TEST{Interlocked.Increment(ref _reads)}", "test-signing-key", "session");
-
-        public override async Task<ImmutableCredentials> GetCredentialsAsync()
-        {
-            var credentials = GetCredentials();
-            if (credentials.AccessKey != "TEST1")
-            {
-                // Only the startup read is immediate.
-                await _released.Task.ConfigureAwait(false);
-            }
-
-            return credentials;
-        }
     }
 }

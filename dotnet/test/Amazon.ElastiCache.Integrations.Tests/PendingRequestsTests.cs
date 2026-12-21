@@ -24,6 +24,20 @@ public class PendingRequestsTests
     }
 
     [Fact]
+    public async Task AbandoningADeferredRequestFreesItsSlot()
+    {
+        var pending = new PendingRequests(1);
+        var slot = Assert.IsType<PendingSlot>(pending.TryAdd(deferrable: true));
+        Assert.True(pending.TryDefer("request-42"));
+
+        pending.Abandon(slot);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slot.Reply.WaitAsync(TestContext.Current.CancellationToken));
+        Assert.False(pending.TryResolveDeferred("request-42", new RespInteger(1)));
+        Assert.IsType<PendingSlot>(pending.TryAdd(deferrable: true));
+    }
+
+    [Fact]
     public void ResolveHeadRejectsAnUnsolicitedReply()
     {
         var pending = new PendingRequests(1);

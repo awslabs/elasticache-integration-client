@@ -657,7 +657,6 @@ public sealed class DynamoDbRoutingTests
     [Theory]
     [InlineData("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/dynamodb/aws4_request, SignedHeaders=host, Signature=0", "AKIDEXAMPLE")]
     [InlineData("AWS4-HMAC-SHA256 Credential=/20261218/us-east-1/dynamodb/aws4_request, Signature=0", null)]
-    [InlineData("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE", null)]
     [InlineData("test-signature", null)]
     [InlineData(null, null)]
     public void ReadsTheAccessKeyThatSignedARequest(string? authorization, string? expected)

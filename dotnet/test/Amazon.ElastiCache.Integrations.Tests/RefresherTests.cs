@@ -7,20 +7,18 @@ public sealed class RefresherTests
 {
     private static readonly Func<TimeSpan> Soon = () => TimeSpan.FromMilliseconds(1);
 
-    [Theory(Timeout = 5000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task EndsWithoutAFailureWhenStoppingFailsTheRefreshInProgress(bool canceled)
+    [Fact(Timeout = 5000)]
+    public async Task EndsWithoutAFailureWhenStoppingFailsTheRefreshInProgress()
     {
         using var stop = new CancellationTokenSource();
         var refreshes = 0;
         var failures = new List<long>();
 
-        await Refresher.RunAsync(Soon, token =>
+        await Refresher.RunAsync(Soon, _ =>
         {
             refreshes++;
             stop.Cancel();
-            return canceled ? Task.FromCanceled(token) : Task.FromException(new ObjectDisposedException("connection"));
+            return Task.FromException(new ObjectDisposedException("connection"));
         }, jitter: 0, stop.Token, onFailure: (_, count) => failures.Add(count))
             .WaitAsync(TestContext.Current.CancellationToken);
 

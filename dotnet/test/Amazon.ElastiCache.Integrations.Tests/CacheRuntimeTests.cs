@@ -393,6 +393,7 @@ public class CacheRuntimeTests
     {
         const int cachePolicyTimeoutSeconds = 1;
         var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener(12);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var options = Options(server, root, cachePolicyTimeoutSeconds: cachePolicyTimeoutSeconds);
@@ -413,6 +414,11 @@ public class CacheRuntimeTests
         }
 
         await server.WaitForCloseAsync();
+        var stale = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(nameof(CacheEventSource.StaleConfigDropped), stale.EventName);
+        Assert.Equal(EventLevel.Warning, stale.Level);
+        Assert.Equal(new object?[] { cachePolicyTimeoutSeconds }, stale.Payload!.ToArray());
+        Assert.Equal("No config confirmed for 1s; dropping the connection so a new one resolves it", CacheEventListener.Rendered(stale));
         Assert.Null(cache.CurrentConfig);
         await HandshakeAsync(server, config: """{"version":"1.1","refresh_interval":60}""");
         var request = cache.SendAsync(Request, cancellationToken);
@@ -800,20 +806,33 @@ public class CacheRuntimeTests
 
     internal sealed class RotatingCredentials : AWSCredentials
     {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _reads;
 
         public bool FailSecondRead { get; init; }
 
+        /// <summary>Makes every asynchronous read after the first wait for <see cref="Release"/>.</summary>
+        public bool HoldLaterReads { get; init; }
+
         public int Reads => Volatile.Read(ref _reads);
 
-        public override ImmutableCredentials GetCredentials() => new($"TEST{Interlocked.Increment(ref _reads)}", "test-signing-key", "session");
+        public void Release() => _released.TrySetResult();
 
-        public override Task<ImmutableCredentials> GetCredentialsAsync()
+        public override ImmutableCredentials GetCredentials() => ForRead(Interlocked.Increment(ref _reads));
+
+        public override async Task<ImmutableCredentials> GetCredentialsAsync()
         {
-            var credentials = GetCredentials();
-            return FailSecondRead && Reads == 2
-                ? Task.FromException<ImmutableCredentials>(new InvalidOperationException("Credentials temporarily unavailable."))
-                : Task.FromResult(credentials);
+            var read = Interlocked.Increment(ref _reads);
+            if (HoldLaterReads && read > 1)
+            {
+                await _released.Task.ConfigureAwait(false);
+            }
+
+            return FailSecondRead && read == 2
+                ? throw new InvalidOperationException("Credentials temporarily unavailable.")
+                : ForRead(read);
         }
+
+        private static ImmutableCredentials ForRead(int read) => new($"TEST{read}", "test-signing-key", "session");
     }
 }
