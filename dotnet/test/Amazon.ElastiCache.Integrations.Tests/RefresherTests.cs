@@ -40,7 +40,7 @@ public sealed class RefresherTests
             () => Task.FromException(new TimeoutException("Another failure.")),
         ]);
         var failures = new List<(Type, long)>();
-        var backoffs = new List<int>();
+        var backoffs = new List<long>();
 
         await Refresher.RunAsync(Soon, _ =>
         {
@@ -63,6 +63,6 @@ public sealed class RefresherTests
         Assert.Equal(
             [(typeof(InvalidOperationException), 1L), (typeof(TaskCanceledException), 2L), (typeof(TimeoutException), 1L)],
             failures);
-        Assert.Equal([1, 2, 1], backoffs);
+        Assert.Equal([1L, 2L, 1L], backoffs);
     }
 }

@@ -32,16 +32,14 @@ internal sealed class CacheEventSource : EventSource
     /// </summary>
     internal static string Describe(Exception error) => Bounded(error switch
     {
-        ElastiCacheIntegrationsOverridesRejectedException => "The cache rejected the config overrides (CONFIG_INVALID).",
-        ElastiCacheIntegrationsRejectedException rejected => $"The cache returned {SafeCode(rejected.Code)}.",
+        ElastiCacheIntegrationsRejectedException { Code: { Length: > 0 and <= 64 } code }
+            when code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') => $"The cache returned {code}.",
+        ElastiCacheIntegrationsRejectedException => "The cache returned ERR.",
         _ => error.Message,
     });
 
     internal static string Bounded(string detail) =>
         detail.Length <= MaxDetailLength ? detail : string.Concat(detail.AsSpan(0, MaxDetailLength), "...");
-
-    private static string SafeCode(string code) =>
-        code.Length is > 0 and <= 64 && code.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? code : "ERR";
 
     [Event(1, Level = EventLevel.Error,
         Message = "Config refresh failed: the cache rejected the overrides (CONFIG_INVALID). " +

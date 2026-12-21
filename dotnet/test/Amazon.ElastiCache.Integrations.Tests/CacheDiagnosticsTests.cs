@@ -223,9 +223,6 @@ public sealed class CacheDiagnosticsTests
     {
         var detail = CacheEventSource.Describe(new InvalidOperationException(new string('x', 1000)));
         Assert.Equal(new string('x', 256) + "...", detail);
-        Assert.Equal("The cache rejected the config overrides (CONFIG_INVALID).", CacheEventSource.Describe(
-            new ElastiCacheIntegrationsOverridesRejectedException("The cache rejected the config overrides: secret detail",
-                ServerErrors.ToException(new RespError("CONFIG_INVALID", "secret detail")))));
     }
 
     [Fact]

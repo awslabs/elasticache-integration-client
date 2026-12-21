@@ -45,7 +45,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         _configRefresher = Refresher.RunAsync(ConfigRefreshInterval, RefreshConfigAsync, jitter, _stop.Token);
         var authInterval = TimeSpan.FromSeconds(options.ReauthIntervalSeconds);
         _reauthRefresher = Refresher.RunAsync(() => authInterval, ReauthenticateAsync, jitter, _stop.Token,
-            failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()),
+            failures => ReconnectDelay(options.Reconnect, (int)Math.Min(failures, MaxBackoffAttempt), Random.Shared.NextDouble()),
             ReportReauthenticationFailure);
         _reconnectLoop = ReconnectLoopAsync(connection, _stop.Token);
     }
@@ -291,7 +291,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         Exception? lastFailure = null;
         try
         {
-            for (var attempt = 1; ; attempt = Math.Min(attempt + 1, 32))
+            for (var attempt = 1; ; attempt = Math.Min(attempt + 1, MaxBackoffAttempt))
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 try
@@ -417,7 +417,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             }
 
             Volatile.Write(ref _lastReconnectError, error);
-            await BackoffAsync(_options.Reconnect, (int)Math.Min(failures, 32), stop).ConfigureAwait(false);
+            await BackoffAsync(_options.Reconnect, (int)Math.Min(failures, MaxBackoffAttempt), stop).ConfigureAwait(false);
         }
     }
 
@@ -526,6 +526,12 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         _configRefreshInterval = connection.Config!.RefreshInterval;
         _configConfirmedAt = Stopwatch.GetTimestamp();
     }
+
+    /// <summary>
+    /// The highest attempt number that backoff uses. <see cref="ReconnectDelay"/> stops growing before
+    /// it, and failure counts are capped at it so they fit an <see cref="int"/>.
+    /// </summary>
+    internal const int MaxBackoffAttempt = 32;
 
     private static Task BackoffAsync(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, CancellationToken cancellationToken) =>
         Task.Delay(ReconnectDelay(policy, attempt, Random.Shared.NextDouble()), cancellationToken);

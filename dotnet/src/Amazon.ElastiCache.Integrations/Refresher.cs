@@ -9,10 +9,11 @@ internal static class Refresher
     /// <summary>
     /// Runs <paramref name="refresh"/> until <paramref name="stop"/> is canceled. Any other exception
     /// counts as a failure, so the loop lasts as long as the session, as in the Java client.
-    /// <paramref name="onFailure"/> receives each failure and the number of consecutive failures.
+    /// <paramref name="failureDelay"/> receives the number of consecutive failures, and
+    /// <paramref name="onFailure"/> receives each failure and that number.
     /// </summary>
     public static async Task RunAsync(Func<TimeSpan> interval, Func<CancellationToken, Task> refresh,
-        double jitter, CancellationToken stop, Func<int, TimeSpan>? failureDelay = null,
+        double jitter, CancellationToken stop, Func<long, TimeSpan>? failureDelay = null,
         Action<Exception, long>? onFailure = null)
     {
         long failures = 0;
@@ -21,7 +22,7 @@ internal static class Refresher
             while (true)
             {
                 var delay = failures > 0 && failureDelay is not null
-                    ? failureDelay((int)Math.Min(failures, 32))
+                    ? failureDelay(failures)
                     : JitteredDelay(interval(), jitter);
                 await Task.Delay(delay, stop).ConfigureAwait(false);
                 stop.ThrowIfCancellationRequested();
