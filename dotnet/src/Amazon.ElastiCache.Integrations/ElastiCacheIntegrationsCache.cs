@@ -28,9 +28,6 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     private Task? _closeTask;
     private bool _disposed;
 
-    // Only the config refresher reads and writes this.
-    private long _configRefreshFailures;
-
     private ElastiCacheIntegrationsCache(ElastiCacheIntegrationsClientOptions options, IamAuthTokenProvider auth,
         byte[] overrides, ElastiCacheIntegrationsConnector connection, Action<ResolvedConfig>? validateConfig)
     {
@@ -451,7 +448,6 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         try
         {
             await connection.RefreshConfigAsync(cancellationToken).ConfigureAwait(false);
-            _configRefreshFailures = 0;
             lock (_gate)
             {
                 if (_connection == connection && connection.IsOpen)
@@ -486,11 +482,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                     CacheEventSource.Log.RefreshConfigUnevaluable();
                     break;
                 default:
-                    if (CacheEventSource.ShouldReport(++_configRefreshFailures))
-                    {
-                        CacheEventSource.Log.ConfigRefreshFailed(CacheEventSource.Describe(error), _configRefreshFailures);
-                    }
-
+                    CacheEventSource.Log.ConfigRefreshFailed(CacheEventSource.Describe(error));
                     break;
             }
 

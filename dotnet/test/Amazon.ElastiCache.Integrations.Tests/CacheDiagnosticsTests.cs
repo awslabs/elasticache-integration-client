@@ -110,21 +110,17 @@ public sealed class CacheDiagnosticsTests
         var failed = await listener.Events.Reader.ReadAsync(cancellationToken);
         Assert.Equal(nameof(CacheEventSource.ConfigRefreshFailed), failed.EventName);
         Assert.Equal(EventLevel.Warning, failed.Level);
-        Assert.Equal(new object?[] { "The cache returned ERR.", 1L }, failed.Payload!.ToArray());
+        Assert.Equal(new object?[] { "The cache returned ERR." }, failed.Payload!.ToArray());
         Assert.Equal("Config refresh failed; keeping the current config: The cache returned ERR.", CacheEventListener.Rendered(failed));
 
+        // Every failure is written, and RefreshConfigAsync keeps the loop alive after any exception.
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
         await server.SendAsync(MockCache.Bulk("""{"version":"unexpected","refresh_interval":1}"""));
-        // RefreshConfigAsync keeps the loop alive after any exception.
+        failed = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(new object?[] { "A failure from outside the library." }, failed.Payload!.ToArray());
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
         await server.SendAsync("_\r\n");
         Assert.Equal("1.0", cache.CurrentConfig!.Value.GetProperty("version").GetString());
-
-        // A confirmed config resets the count, so the next failure is reported as the first.
-        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
-        await server.SendAsync("-ERR private server detail\r\n");
-        failed = await listener.Events.Reader.ReadAsync(cancellationToken);
-        Assert.Equal(new object?[] { "The cache returned ERR.", 1L }, failed.Payload!.ToArray());
 
         // A faulted background loop would make disposal throw.
         await cache.DisposeAsync();

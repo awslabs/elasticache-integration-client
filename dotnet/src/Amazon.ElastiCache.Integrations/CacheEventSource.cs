@@ -7,8 +7,8 @@ namespace Amazon.ElastiCache.Integrations;
 
 /// <summary>
 /// Diagnostic events. A server error reply contributes only its code to a payload, and other
-/// failures appear as their exception message. Events for repeated failures are written for the
-/// first and then every 100th consecutive failure.
+/// failures appear as their exception message. Repeated reconnect and reauthentication failures
+/// are written for the first and then every 100th consecutive failure.
 /// </summary>
 [EventSource(Name = "Amazon-ElastiCache-Integrations")]
 internal sealed class CacheEventSource : EventSource
@@ -80,7 +80,7 @@ internal sealed class CacheEventSource : EventSource
     public void ReauthenticationFailed(string error, long failures) => WriteEvent(10, error, failures);
 
     [Event(11, Level = EventLevel.Warning, Message = "Config refresh failed; keeping the current config: {0}")]
-    public void ConfigRefreshFailed(string error, long failures) => WriteEvent(11, error, failures);
+    public void ConfigRefreshFailed(string error) => WriteEvent(11, error);
 
     [Event(12, Level = EventLevel.Warning,
         Message = "No config confirmed for {0}s; dropping the connection so a new one resolves it")]
