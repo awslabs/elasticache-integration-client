@@ -343,7 +343,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 }
 
                 await connection.DisposeAsync().ConfigureAwait(false);
-                connection = await ReconnectForeverAsync(stop).ConfigureAwait(false);
+                (connection, var attempts) = await ReconnectForeverAsync(stop).ConfigureAwait(false);
 
                 var published = false;
                 lock (_gate)
@@ -361,7 +361,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
 
                 if (published)
                 {
-                    CacheEventSource.Log.Reconnected();
+                    CacheEventSource.Log.Reconnected(attempts);
                     continue;
                 }
 
@@ -374,9 +374,10 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         }
     }
 
-    private async Task<ElastiCacheIntegrationsConnector> ReconnectForeverAsync(CancellationToken stop)
+    /// <summary>Connects with backoff until it succeeds. Returns the connection and the number of attempts.</summary>
+    private async Task<(ElastiCacheIntegrationsConnector Connection, long Attempts)> ReconnectForeverAsync(CancellationToken stop)
     {
-        for (long failures = 1; ; failures++)
+        for (long attempt = 1; ; attempt++)
         {
             stop.ThrowIfCancellationRequested();
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -384,7 +385,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             Exception error;
             try
             {
-                return await ConnectAsync(_options, _auth, _overrides, deadline.Token, _validateConfig).ConfigureAwait(false);
+                return (await ConnectAsync(_options, _auth, _overrides, deadline.Token, _validateConfig).ConfigureAwait(false), attempt);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested && !stop.IsCancellationRequested)
             {
@@ -396,6 +397,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 error = e;
             }
 
+            var delay = ReconnectDelay(_options.Reconnect, (int)Math.Min(attempt, MaxBackoffAttempt), Random.Shared.NextDouble());
             switch (error)
             {
                 case ElastiCacheIntegrationsConfigUnevaluableException:
@@ -405,16 +407,13 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                     CacheEventSource.Log.ReconnectConfigRejected();
                     break;
                 default:
-                    if (CacheEventSource.ShouldReport(failures))
-                    {
-                        CacheEventSource.Log.ReconnectFailed(CacheEventSource.Describe(error), failures);
-                    }
-
+                    // Python logs every failed attempt at debug level.
+                    CacheEventSource.Log.ReconnectFailed(attempt, CacheEventSource.Describe(error), Math.Round(delay.TotalSeconds, 3));
                     break;
             }
 
             Volatile.Write(ref _lastReconnectError, error);
-            await BackoffAsync(_options.Reconnect, (int)Math.Min(failures, MaxBackoffAttempt), stop).ConfigureAwait(false);
+            await Task.Delay(delay, stop).ConfigureAwait(false);
         }
     }
 

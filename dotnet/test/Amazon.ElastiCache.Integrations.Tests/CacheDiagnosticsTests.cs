@@ -30,14 +30,25 @@ public sealed class CacheDiagnosticsTests
         Assert.Equal(nameof(CacheEventSource.ConnectionLost), lost.EventName);
         Assert.Equal(EventLevel.Warning, lost.Level);
         Assert.Equal(new object?[] { "The cache closed the connection." }, lost.Payload!.ToArray());
+        Assert.Equal("aws_elasticache_integration_client connection lost; reconnecting in the background, retry connection; " +
+            "upon failure requests fall back to the origin service", CacheEventListener.Rendered(lost));
 
         await server.AcceptAsync();
         await CacheRuntimeTests.ReadHelloAsync(server);
         await server.SendAsync("-NOPE private server detail\r\n");
         var failed = await listener.Events.Reader.ReadAsync(cancellationToken);
         Assert.Equal(nameof(CacheEventSource.ReconnectFailed), failed.EventName);
-        Assert.Equal(EventLevel.Warning, failed.Level);
-        Assert.Equal(new object?[] { "HELLO 3 rejected: NOPE", 1L }, failed.Payload!.ToArray());
+        Assert.Equal(EventLevel.Verbose, failed.Level);
+        Assert.Equal(new object?[] { 1L, "HELLO 3 rejected: NOPE", 0.01 }, failed.Payload!.ToArray());
+        Assert.Equal("aws_elasticache_integration_client reconnect attempt 1 failed (HELLO 3 rejected: NOPE); retrying in 0.01s",
+            CacheEventListener.Rendered(failed));
+
+        // Every failed attempt is written.
+        await server.AcceptAsync();
+        await CacheRuntimeTests.ReadHelloAsync(server);
+        await server.SendAsync("-NOPE private server detail\r\n");
+        failed = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(new object?[] { 2L, "HELLO 3 rejected: NOPE", 0.01 }, failed.Payload!.ToArray());
 
         await server.AcceptAsync();
         await CacheRuntimeTests.ReadHelloAsync(server);
@@ -52,6 +63,8 @@ public sealed class CacheDiagnosticsTests
         var reconnected = await listener.Events.Reader.ReadAsync(cancellationToken);
         Assert.Equal(nameof(CacheEventSource.Reconnected), reconnected.EventName);
         Assert.Equal(EventLevel.Informational, reconnected.Level);
+        Assert.Equal(new object?[] { 4L }, reconnected.Payload!.ToArray());
+        Assert.Equal("aws_elasticache_integration_client connection re-established after 4 attempt(s)", CacheEventListener.Rendered(reconnected));
 
         // Disposal is not a lost connection.
         await cache.DisposeAsync();
@@ -73,7 +86,10 @@ public sealed class CacheDiagnosticsTests
 
         var failure = await listener.Events.Reader.ReadAsync(cancellationToken);
         Assert.Equal(nameof(CacheEventSource.ReauthenticationFailed), failure.EventName);
+        Assert.Equal(EventLevel.Warning, failure.Level);
         Assert.Equal(new object?[] { "No IAM credentials within 750ms for reauthentication.", 1L }, failure.Payload!.ToArray());
+        Assert.Equal("ElastiCacheIntegrations background task aws-elasticache-integration-client-reauth failed (1 in a row); " +
+            "retrying. The cache keeps serving meanwhile.", CacheEventListener.Rendered(failure));
         credentials.Release();
 
         Assert.Equal("AUTH", (await server.ReadCommandAsync())[0]);

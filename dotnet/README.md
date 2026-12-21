@@ -221,7 +221,7 @@ The client verifies the cache's TLS certificate and hostname before signing in. 
 
 ## Logging
 
-The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. A server error reply contributes only its code to a payload, because its text can echo what the client sent. Other failures appear as their exception message, which can come from the credential provider or the operating system. `ReconnectFailed` and `ReauthenticationFailed` are written for the 1st, 100th, 200th, and so on consecutive failure.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. A server error reply contributes only its code to a payload, because its text can echo what the client sent. Other failures appear as their exception message, which can come from the credential provider or the operating system. `ReauthenticationFailed` is written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
 
 | Event | Level | Written when |
 | --- | --- | --- |
@@ -232,11 +232,11 @@ The client emits diagnostic events through the `Amazon-ElastiCache-Integrations`
 | `ReservedPredicateVariable` | Warning | A predicate variable uses a reserved name and is ignored. |
 | `RequestSignedWithOtherCredentials` | Warning | A request signed with other credentials goes directly to DynamoDB. Written for the 1st, 100th, 200th, and so on such request. |
 | `ConnectionLost` | Warning | The cache connection closes. The payload is the reason. |
-| `ReconnectFailed` | Warning | A reconnect attempt fails. The payload is the error and the attempt number. |
 | `ReauthenticationFailed` | Warning | Reauthentication fails. The payload is the error and the number of consecutive failures. |
 | `ConfigRefreshFailed` | Warning | A config refresh fails for a reason other than the error events above. The payload is the error. |
 | `StaleConfigDropped` | Warning | The client drops the connection because `CachePolicyTimeoutSeconds` passed without a confirmed policy. |
-| `Reconnected` | Informational | A reconnect succeeds. |
+| `Reconnected` | Informational | A reconnect succeeds. The payload is the number of attempts it took. |
+| `ReconnectFailed` | Verbose | A reconnect attempt fails. The payload is the attempt number, the error, and the delay in seconds before the next attempt. |
 
 ## Cache runtime
 

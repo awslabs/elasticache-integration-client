@@ -7,8 +7,8 @@ namespace Amazon.ElastiCache.Integrations;
 
 /// <summary>
 /// Diagnostic events. A server error reply contributes only its code to a payload, and other
-/// failures appear as their exception message. Repeated reconnect and reauthentication failures
-/// are written for the first and then every 100th consecutive failure.
+/// failures appear as their exception message. Repeated reauthentication failures are written for
+/// the first and then every 100th consecutive failure, as in the other clients.
 /// </summary>
 [EventSource(Name = "Amazon-ElastiCache-Integrations")]
 internal sealed class CacheEventSource : EventSource
@@ -62,21 +62,26 @@ internal sealed class CacheEventSource : EventSource
         Message = "A DynamoDB request was signed with credentials other than the cache's, so it went to DynamoDB directly.")]
     public void RequestSignedWithOtherCredentials() => WriteEvent(5);
 
-    [Event(6, Level = EventLevel.Warning, Message = "The cache connection was lost: {0} Reconnecting in the background.")]
+    [Event(6, Level = EventLevel.Warning,
+        Message = "aws_elasticache_integration_client connection lost; reconnecting in the background, retry connection; " +
+            "upon failure requests fall back to the origin service")]
     public void ConnectionLost(string reason) => WriteEvent(6, reason);
 
-    [Event(7, Level = EventLevel.Informational, Message = "Reconnected to the cache.")]
-    public void Reconnected() => WriteEvent(7);
+    [Event(7, Level = EventLevel.Informational,
+        Message = "aws_elasticache_integration_client connection re-established after {0} attempt(s)")]
+    public void Reconnected(long attempts) => WriteEvent(7, attempts);
 
-    [Event(8, Level = EventLevel.Warning, Message = "Reconnect attempt {1} failed: {0} The client will continue to retry the connection.")]
-    public void ReconnectFailed(string error, long attempt) => WriteEvent(8, error, attempt);
+    [Event(8, Level = EventLevel.Verbose,
+        Message = "aws_elasticache_integration_client reconnect attempt {0} failed ({1}); retrying in {2}s")]
+    public void ReconnectFailed(long attempt, string error, double delaySeconds) => WriteEvent(8, attempt, error, delaySeconds);
 
     [Event(9, Level = EventLevel.Error,
         Message = "Reconnect rejected: the cache rejected the overrides (CONFIG_INVALID). The client will continue to retry the connection.")]
     public void ReconnectConfigRejected() => WriteEvent(9);
 
     [Event(10, Level = EventLevel.Warning,
-        Message = "Reauthentication failed {1} times in a row: {0} Keeping the connection and retrying with backoff.")]
+        Message = "ElastiCacheIntegrations background task aws-elasticache-integration-client-reauth failed ({1} in a row); " +
+            "retrying. The cache keeps serving meanwhile.")]
     public void ReauthenticationFailed(string error, long failures) => WriteEvent(10, error, failures);
 
     [Event(11, Level = EventLevel.Warning, Message = "Config refresh failed; keeping the current config: {0}")]
