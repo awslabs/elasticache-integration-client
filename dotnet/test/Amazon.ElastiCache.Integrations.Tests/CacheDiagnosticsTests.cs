@@ -129,6 +129,59 @@ public sealed class CacheDiagnosticsTests
     }
 
     [Fact(Timeout = 15000)]
+    public async Task DisposingDuringAConfigRefreshWritesNoFailure()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener(1, 2, 11, 12);
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var validating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var startup = ElastiCacheIntegrationsCache.OpenAsync(
+            CacheRuntimeTests.Options(server, root), new CacheRuntimeTests.RotatingCredentials(), cancellationToken,
+            config =>
+            {
+                if (config.Raw.GetProperty("version").GetString() == "2.0")
+                {
+                    validating.SetResult();
+                    resume.Wait(cancellationToken);
+                    throw new InvalidOperationException("A refresh that fails after disposal.");
+                }
+            });
+        await CacheRuntimeTests.HandshakeAsync(server, config: """{"version":"1.0","refresh_interval":1}""");
+        await using var cache = await startup;
+
+        Assert.Equal(["aws.config"], await server.ReadCommandAsync());
+        await server.SendAsync(MockCache.Bulk("""{"version":"2.0","refresh_interval":1}"""));
+        await validating.Task.WaitAsync(cancellationToken);
+        var disposal = cache.DisposeAsync();
+        resume.Set();
+        await disposal;
+        Assert.False(listener.Events.Reader.TryRead(out _));
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task WritesNoReauthenticationFailureOnceDisposed()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener(10);
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var startup = ElastiCacheIntegrationsCache.OpenAsync(
+            CacheRuntimeTests.Options(server, root), new CacheRuntimeTests.RotatingCredentials(), cancellationToken);
+        await CacheRuntimeTests.HandshakeAsync(server);
+        await using var cache = await startup;
+        var error = new ElastiCacheIntegrationsConnectionLostException("AUTH failed: the cache connection is closed.");
+        cache.ReportReauthenticationFailure(error, 1);
+        Assert.Equal(nameof(CacheEventSource.ReauthenticationFailed), (await listener.Events.Reader.ReadAsync(cancellationToken)).EventName);
+
+        // Disposal closes the connection before it signals stop, so the refresher can still report.
+        await cache.DisposeAsync();
+        cache.ReportReauthenticationFailure(error, 1);
+        Assert.False(listener.Events.Reader.TryRead(out _));
+    }
+
+    [Fact(Timeout = 15000)]
     public async Task ReportsDroppingAStaleConfig()
     {
         var cancellationToken = TestContext.Current.CancellationToken;

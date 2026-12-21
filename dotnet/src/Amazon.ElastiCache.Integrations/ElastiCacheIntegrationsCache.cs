@@ -46,13 +46,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         var authInterval = TimeSpan.FromSeconds(options.ReauthIntervalSeconds);
         _reauthRefresher = Refresher.RunAsync(() => authInterval, ReauthenticateAsync, jitter, _stop.Token,
             failures => ReconnectDelay(options.Reconnect, failures, Random.Shared.NextDouble()),
-            static (error, failures) =>
-            {
-                if (CacheEventSource.ShouldReport(failures))
-                {
-                    CacheEventSource.Log.ReauthenticationFailed(CacheEventSource.Describe(error), failures);
-                }
-            });
+            ReportReauthenticationFailure);
         _reconnectLoop = ReconnectLoopAsync(connection, _stop.Token);
     }
 
@@ -346,14 +340,7 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
             while (true)
             {
                 await connection.Closed.WaitAsync(stop).ConfigureAwait(false);
-                bool disposed;
-                lock (_gate)
-                {
-                    // Disposal closes the connection before it signals stop.
-                    disposed = _disposed;
-                }
-
-                if (!disposed)
+                if (!IsDisposed())
                 {
                     CacheEventSource.Log.ConnectionLost(CacheEventSource.Bounded(connection.CloseReason ?? "The connection closed."));
                 }
@@ -475,6 +462,21 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
         }
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            bool disposed;
+            bool stale;
+            lock (_gate)
+            {
+                disposed = _disposed;
+                stale = _connection == connection &&
+                    Stopwatch.GetElapsedTime(_configConfirmedAt).TotalSeconds >= _options.CachePolicyTimeoutSeconds;
+            }
+
+            if (disposed)
+            {
+                // Disposal closes the connection before it signals stop, which can fail this refresh.
+                return;
+            }
+
             switch (error)
             {
                 case ElastiCacheIntegrationsOverridesRejectedException:
@@ -492,18 +494,29 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                     break;
             }
 
-            bool stale;
-            lock (_gate)
-            {
-                stale = _connection == connection &&
-                    Stopwatch.GetElapsedTime(_configConfirmedAt).TotalSeconds >= _options.CachePolicyTimeoutSeconds;
-            }
-
             if (stale)
             {
                 CacheEventSource.Log.StaleConfigDropped(_options.CachePolicyTimeoutSeconds);
                 connection.Dispose();
             }
+        }
+    }
+
+    /// <summary>Writes a reauthentication failure unless the cache is disposed.</summary>
+    internal void ReportReauthenticationFailure(Exception error, long failures)
+    {
+        // Disposal closes the connection before it signals stop, which can fail a reauthentication.
+        if (CacheEventSource.ShouldReport(failures) && !IsDisposed())
+        {
+            CacheEventSource.Log.ReauthenticationFailed(CacheEventSource.Describe(error), failures);
+        }
+    }
+
+    private bool IsDisposed()
+    {
+        lock (_gate)
+        {
+            return _disposed;
         }
     }
 
