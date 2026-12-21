@@ -554,6 +554,8 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(nameof(CacheEventSource.RefreshConfigUnevaluable), diagnostic.EventName);
         Assert.Equal(EventLevel.Error, diagnostic.Level);
         Assert.Empty(diagnostic.Payload!);
+        Assert.Equal("Config refresh failed: the config has a predicate this client cannot evaluate. " +
+            "Keeping the last good config until the staleness window drops the connection", CacheEventListener.Rendered(diagnostic));
 
         // Seeing the second refresh means the runtime finished processing the invalid reply.
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
@@ -586,6 +588,8 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(nameof(CacheEventSource.ReconnectConfigUnevaluable), diagnostic.EventName);
         Assert.Equal(EventLevel.Error, diagnostic.Level);
         Assert.Empty(diagnostic.Payload!);
+        Assert.Equal("Configuring a connection failed: the config has a predicate this client cannot evaluate. " +
+            "The connection is closed and retried", CacheEventListener.Rendered(diagnostic));
         await ReadConfigRequestAsync(server);
         await server.SendAsync(MockCache.Bulk(AllowAll));
     }

@@ -58,6 +58,8 @@ public sealed class CacheDiagnosticsTests
         Assert.Equal(nameof(CacheEventSource.ReconnectConfigRejected), rejected.EventName);
         Assert.Equal(EventLevel.Error, rejected.Level);
         Assert.Empty(rejected.Payload!);
+        Assert.Equal("Configuring a connection failed: the cache rejected the overrides (CONFIG_INVALID). " +
+            "The connection is closed and retried", CacheEventListener.Rendered(rejected));
 
         await CacheRuntimeTests.HandshakeAsync(server);
         var reconnected = await listener.Events.Reader.ReadAsync(cancellationToken);

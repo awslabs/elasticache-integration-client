@@ -48,11 +48,13 @@ internal sealed class CacheEventSource : EventSource
     public void ConfigRefreshRejected() => WriteEvent(1);
 
     [Event(2, Level = EventLevel.Error,
-        Message = "Config refresh rejected: the cache policy contains an unevaluable predicate. Keeping the last good config until it becomes stale.")]
+        Message = "Config refresh failed: the config has a predicate this client cannot evaluate. " +
+            "Keeping the last good config until the staleness window drops the connection")]
     public void RefreshConfigUnevaluable() => WriteEvent(2);
 
     [Event(3, Level = EventLevel.Error,
-        Message = "Reconnect rejected: the cache policy contains an unevaluable predicate. The client will continue to retry the connection.")]
+        Message = "Configuring a connection failed: the config has a predicate this client cannot evaluate. " +
+            "The connection is closed and retried")]
     public void ReconnectConfigUnevaluable() => WriteEvent(3);
 
     [Event(4, Level = EventLevel.Warning, Message = "Ignoring predicate variable '{0}': reserved context name")]
@@ -76,7 +78,8 @@ internal sealed class CacheEventSource : EventSource
     public void ReconnectFailed(long attempt, string error, double delaySeconds) => WriteEvent(8, attempt, error, delaySeconds);
 
     [Event(9, Level = EventLevel.Error,
-        Message = "Reconnect rejected: the cache rejected the overrides (CONFIG_INVALID). The client will continue to retry the connection.")]
+        Message = "Configuring a connection failed: the cache rejected the overrides (CONFIG_INVALID). " +
+            "The connection is closed and retried")]
     public void ReconnectConfigRejected() => WriteEvent(9);
 
     [Event(10, Level = EventLevel.Warning,
