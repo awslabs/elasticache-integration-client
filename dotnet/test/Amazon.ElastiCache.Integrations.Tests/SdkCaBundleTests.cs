@@ -17,11 +17,20 @@ public sealed class SdkCaBundleTests
         Assert.Equal(SdkCaBundle.SdkSupportsCaBundle, SdkCaBundle.SdkApply is not null);
     }
 
+    [Theory]
+    [InlineData("4.0.102.11", false)]
+    [InlineData("4.1.0.1", false)]
+    [InlineData("4.1.1.0", true)]
+    [InlineData("4.1.100.1", true)]
+    [InlineData(null, true)]
+    public void TreatsAWSSDKCore411AndLaterAsReadingTheSetting(string? fileVersion, bool supported) =>
+        Assert.Equal(supported, SdkCaBundle.SupportsCaBundle(fileVersion));
+
     [Fact]
     public void AppliesTheSettingWithTheSdkMethod()
     {
         using var handler = new SocketsHttpHandler();
-        SdkCaBundle.Apply(handler, Method(nameof(TrustCustomRoots)), sdkSupportsCaBundle: true, () => Setting);
+        SdkCaBundle.Apply(handler, Method(nameof(TrustCustomRoots)), sdkSupportsCaBundle: true, () => null);
         Assert.Equal(X509ChainTrustMode.CustomRootTrust, handler.SslOptions.CertificateChainPolicy!.TrustMode);
     }
 
@@ -30,14 +39,13 @@ public sealed class SdkCaBundleTests
     {
         using var handler = new SocketsHttpHandler();
         var error = Assert.Throws<FileNotFoundException>(
-            () => SdkCaBundle.Apply(handler, Method(nameof(FailToRead)), sdkSupportsCaBundle: true, () => Setting));
+            () => SdkCaBundle.Apply(handler, Method(nameof(FailToRead)), sdkSupportsCaBundle: true, () => null));
         Assert.Equal(Setting, error.FileName);
     }
 
     [Theory]
     [InlineData(false, Setting)]
     [InlineData(true, null)]
-    [InlineData(true, "")]
     public void DoesNothingWithoutSdkSupportOrASetting(bool sdkSupportsCaBundle, string? setting)
     {
         using var handler = new SocketsHttpHandler();

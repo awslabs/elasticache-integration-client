@@ -15,12 +15,17 @@ internal static class SdkCaBundle
 {
     internal const string EnvironmentVariable = "AWS_CA_BUNDLE";
 
-    // The SDK applies the bundle in a private method. Earlier versions have neither member.
+    // The SDK applies the bundle in a private method that 4.1.1 added.
     internal static readonly MethodInfo? SdkApply = typeof(HttpRequestMessageFactory).GetMethod(
         "ApplyCABundle", BindingFlags.NonPublic | BindingFlags.Static, [typeof(SocketsHttpHandler)]);
 
-    internal static readonly bool SdkSupportsCaBundle =
-        typeof(HttpRequestMessageFactory).Assembly.GetType("Amazon.Runtime.Internal.CABundle") is not null;
+    // Detected by version rather than by member, so an SDK that renames the method still refuses the setting.
+    internal static readonly bool SdkSupportsCaBundle = SupportsCaBundle(
+        typeof(HttpRequestMessageFactory).Assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version);
+
+    /// <summary>Whether an AWSSDK.Core file version reads the setting. An unreadable version counts as one that does.</summary>
+    internal static bool SupportsCaBundle(string? fileVersion) =>
+        !Version.TryParse(fileVersion, out var version) || version >= new Version(4, 1, 1, 0);
 
     public static void Apply(SocketsHttpHandler handler) =>
         Apply(handler, SdkApply, SdkSupportsCaBundle, () => Environment.GetEnvironmentVariable(EnvironmentVariable));
