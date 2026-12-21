@@ -30,14 +30,13 @@ internal static class Refresher
                     await refresh(stop).ConfigureAwait(false);
                     failures = 0;
                 }
-                catch (Exception error) when (error is not OperationCanceledException || !stop.IsCancellationRequested)
+                catch (Exception) when (stop.IsCancellationRequested)
                 {
-                    if (stop.IsCancellationRequested)
-                    {
-                        // Closing the session can fail the refresh in progress.
-                        break;
-                    }
-
+                    // Closing the session can fail the refresh in progress.
+                    break;
+                }
+                catch (Exception error)
+                {
                     failures++;
                     onFailure?.Invoke(error, failures);
                 }

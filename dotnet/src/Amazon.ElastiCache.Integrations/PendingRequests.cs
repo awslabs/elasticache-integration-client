@@ -162,11 +162,7 @@ internal sealed class PendingRequests(int maxPending)
     {
         lock (_lock)
         {
-            if (slot.RequestId is { } id && _deferred.TryGetValue(id, out var active) && ReferenceEquals(slot, active))
-            {
-                _deferred.Remove(id);
-            }
-
+            TryAbandonDeferred(slot);
             slot.Cancel();
         }
     }
