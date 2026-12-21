@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
+using System.Globalization;
 using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
@@ -113,6 +114,7 @@ public sealed class CacheDiagnosticsTests
         Assert.Equal(nameof(CacheEventSource.ConfigRefreshFailed), failed.EventName);
         Assert.Equal(EventLevel.Warning, failed.Level);
         Assert.Equal(new object?[] { "The cache returned ERR.", 1L }, failed.Payload!.ToArray());
+        Assert.Equal("Config refresh failed; keeping the current config: The cache returned ERR.", Rendered(failed));
 
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
         await server.SendAsync(MockCache.Bulk("""{"version":"unexpected","refresh_interval":1}"""));
@@ -147,6 +149,7 @@ public sealed class CacheDiagnosticsTests
         Assert.Equal(nameof(CacheEventSource.StaleConfigDropped), stale.EventName);
         Assert.Equal(EventLevel.Warning, stale.Level);
         Assert.Equal(new object?[] { 1 }, stale.Payload!.ToArray());
+        Assert.Equal("No config confirmed for 1s; dropping the connection so a new one resolves it", Rendered(stale));
         var lost = await listener.Events.Reader.ReadAsync(cancellationToken);
         Assert.Equal(nameof(CacheEventSource.ConnectionLost), lost.EventName);
         await server.WaitForCloseAsync();
@@ -176,8 +179,12 @@ public sealed class CacheDiagnosticsTests
     public void ReportsTheFirstAndThenEveryHundredthRepeatedFailure()
     {
         var reported = Enumerable.Range(1, 250).Where(failures => CacheEventSource.ShouldReport(failures));
-        Assert.Equal([1, 101, 201], reported);
+        Assert.Equal([1, 100, 200], reported);
     }
+
+    /// <summary>The event's message as a log sink shows it, with its payload filled in.</summary>
+    private static string Rendered(EventWrittenEventArgs written) =>
+        string.Format(CultureInfo.InvariantCulture, written.Message!, [.. written.Payload!]);
 
     private sealed class GatedCredentials : AWSCredentials
     {

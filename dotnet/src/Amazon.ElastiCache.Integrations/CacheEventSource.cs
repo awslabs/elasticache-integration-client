@@ -23,7 +23,8 @@ internal sealed class CacheEventSource : EventSource
 
     private const int MaxDetailLength = 256;
 
-    internal static bool ShouldReport(long consecutiveFailures) => consecutiveFailures % RepeatedFailureInterval == 1;
+    internal static bool ShouldReport(long consecutiveFailures) =>
+        consecutiveFailures == 1 || consecutiveFailures % RepeatedFailureInterval == 0;
 
     /// <summary>
     /// Describes a failure for an event payload. A server error keeps only its code, because the
@@ -79,10 +80,10 @@ internal sealed class CacheEventSource : EventSource
         Message = "Reauthentication failed {1} times in a row: {0} Keeping the connection and retrying with backoff.")]
     public void ReauthenticationFailed(string error, long failures) => WriteEvent(10, error, failures);
 
-    [Event(11, Level = EventLevel.Warning, Message = "Config refresh failed {1} times in a row: {0} Keeping the last good config.")]
+    [Event(11, Level = EventLevel.Warning, Message = "Config refresh failed; keeping the current config: {0}")]
     public void ConfigRefreshFailed(string error, long failures) => WriteEvent(11, error, failures);
 
     [Event(12, Level = EventLevel.Warning,
-        Message = "The cache has not confirmed its policy for {0} seconds (CachePolicyTimeoutSeconds). Dropping the connection to fetch a current policy.")]
+        Message = "No config confirmed for {0}s; dropping the connection so a new one resolves it")]
     public void StaleConfigDropped(int seconds) => WriteEvent(12, seconds);
 }

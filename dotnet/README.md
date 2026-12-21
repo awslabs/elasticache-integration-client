@@ -221,7 +221,7 @@ The client verifies the cache's TLS certificate and hostname before signing in. 
 
 ## Logging
 
-The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. Payloads never contain tokens, request data, or the text of a server error reply. `ReconnectFailed`, `ReauthenticationFailed`, and `ConfigRefreshFailed` are written for the 1st, 101st, 201st, and so on consecutive failure.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. Payloads never contain tokens, request data, or the text of a server error reply. `ReconnectFailed`, `ReauthenticationFailed`, and `ConfigRefreshFailed` are written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
 
 | Event | Level | Written when |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ The client emits diagnostic events through the `Amazon-ElastiCache-Integrations`
 | `ReconnectConfigUnevaluable` | Error | A reconnect supplies an unevaluable CEL predicate. |
 | `ReconnectConfigRejected` | Error | The cache rejects the overrides during a reconnect. |
 | `ReservedPredicateVariable` | Warning | A predicate variable uses a reserved name and is ignored. |
-| `RequestSignedWithOtherCredentials` | Warning | A request signed with other credentials goes directly to DynamoDB. Written for the first such request and every 100th after it. |
+| `RequestSignedWithOtherCredentials` | Warning | A request signed with other credentials goes directly to DynamoDB. Written for the 1st, 100th, 200th, and so on such request. |
 | `ConnectionLost` | Warning | The cache connection closes. The payload is the reason. |
 | `ReconnectFailed` | Warning | A reconnect attempt fails. The payload is the error and the attempt number. |
 | `ReauthenticationFailed` | Warning | Reauthentication fails. The payload is the error and the number of consecutive failures. |
