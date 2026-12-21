@@ -251,6 +251,7 @@ dotnet build -c Release -warnaserror --no-restore
 dotnet test -c Release --no-build --no-restore
 dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment' -p:CollectCoverage=true
 python3 test/verify_package.py
+python3 -B -m unittest discover -s test -p test_verify_package.py
 ```
 
 CI runs the unit suite on .NET 8 and .NET 10 on Ubuntu. Runtime and SDK routing tests use a loopback TLS server and synthetic AWS credentials. The coverage gate requires 95% line and 90% branch coverage for the library. The separate alignment job runs the conformance tests against `shared/protocol-vectors.json` and `shared/sdk-request-cases.json`.
@@ -266,3 +267,13 @@ dotnet run -c Release --project test/Amazon.ElastiCache.Integrations.LiveTests
 `Clients` opens the cached client once per run. Its origin handler fails any GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or BatchWriteItem that goes to DynamoDB directly instead of through the cache. `Items.DeleteFromOriginAsync` waits until DynamoDB stops returning the item, so a later read of it is a cache hit. The run fails when a required variable is missing. `dotnet test` does not run these tests, and `dotnet build` compiles them. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the .NET CI workflow compiles them but never runs them.
 
 NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.
+
+## Publishing to NuGet.org
+
+The [release workflow](../.github/workflows/dotnet-release.yml) is dispatched manually from `main`. Update the package version in the [project file](src/Amazon.ElastiCache.Integrations/Amazon.ElastiCache.Integrations.csproj) and add the exact version as a `##` heading in the [.NET changelog](CHANGELOG.md) before dispatching.
+
+- `validate` runs the package checks, .NET CI and alignment tests and saves the validated package as a workflow artifact. This is the default.
+- `verify-login` also checks that the NuGet.org trusted publishing policy accepts the workflow's GitHub OIDC token. It uploads no package to NuGet.org.
+- `publish` pushes the validated artifact and then installs and exercises the exact version from NuGet.org in a clean consumer. If the upload succeeds and the smoke job fails, rerun the failed smoke job to allow more time for indexing.
+
+Before the first release, configure the `nuget` environment to allow only the `main` branch, set the environment secret `NUGET_USER` to the publishing account's username, require environment approval, and require an approving code-owner review on `main`. Set up the trusted publishing policy for `Amazon.ElastiCache.Integrations`, this repository, `.github/workflows/dotnet-release.yml`, and the `nuget` environment. Run `verify-login` after the policy is in place. Confirm the applicable signing requirements before publishing. After the published smoke test succeeds, tag the commit from the successful run as `dotnet-v<version>`.
