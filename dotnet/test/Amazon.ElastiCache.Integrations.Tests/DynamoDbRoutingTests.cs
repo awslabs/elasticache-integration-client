@@ -616,7 +616,9 @@ public sealed class DynamoDbRoutingTests
 
         Assert.Null(config.HttpClientFactory);
         var duplicate = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(StartAsync);
-        Assert.Contains("already in progress", duplicate.Message);
+        Assert.Equal(
+            "This AWS SDK client configuration already has ElastiCache Integrations installed; install once per configuration.",
+            duplicate.Message);
         Assert.False(server.HasPendingConnection);
 
         await using var otherServer = new MockCache(root);

@@ -30,7 +30,7 @@ public static class ElastiCacheIntegrationsClient
         try
         {
             var handle = new ElastiCacheIntegrationsHandle(new DynamoDbCacheInterceptor(cache, predicates), originHandler);
-            return CreateDynamoDBClient(credentials, config, handle, installation);
+            return AttachAndCreateClient(credentials, config, handle, installation);
         }
         catch
         {
@@ -85,7 +85,7 @@ public static class ElastiCacheIntegrationsClient
         try
         {
             installation = new(config);
-            return CreateDynamoDBClient(credentials, config, handle, installation);
+            return AttachAndCreateClient(credentials, config, handle, installation);
         }
         catch
         {
@@ -98,7 +98,7 @@ public static class ElastiCacheIntegrationsClient
         }
     }
 
-    private static ElastiCacheIntegrationsDynamoDBClient CreateDynamoDBClient(
+    private static ElastiCacheIntegrationsDynamoDBClient AttachAndCreateClient(
         AWSCredentials credentials,
         AmazonDynamoDBConfig config,
         ElastiCacheIntegrationsHandle handle,

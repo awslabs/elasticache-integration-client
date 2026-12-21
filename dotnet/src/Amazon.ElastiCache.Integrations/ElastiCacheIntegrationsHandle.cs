@@ -68,7 +68,7 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
                 if (PendingInstallations.Contains(config))
                 {
                     throw new ElastiCacheIntegrationsConfigurationException(
-                        "An ElastiCache integration installation is already in progress for this AWS SDK client configuration.");
+                        "This AWS SDK client configuration already has ElastiCache Integrations installed; install once per configuration.");
                 }
 
                 EnsureFactoryAvailable(config);
