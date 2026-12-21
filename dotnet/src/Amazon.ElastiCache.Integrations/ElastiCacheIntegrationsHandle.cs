@@ -11,6 +11,9 @@ namespace Amazon.ElastiCache.Integrations;
 /// </summary>
 public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposable
 {
+    private static readonly object InstallationGate = new();
+    private static readonly HashSet<ClientConfig> PendingInstallations = new(ReferenceEqualityComparer.Instance);
+
     private readonly object _gate = new();
     private readonly IElastiCacheIntegrationsRequestInterceptor _interceptor;
     private readonly HttpMessageHandler? _originHandler;
@@ -37,17 +40,54 @@ public sealed class ElastiCacheIntegrationsHandle : IDisposable, IAsyncDisposabl
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(!_accepting, this);
-            EnsureFactoryAvailable(config);
-            config.HttpClientFactory = new ElastiCacheIntegrationsHttpClientFactory(this, _originHandler);
+            using var installation = new ConfigInstallation(config);
+            installation.Attach(this);
         }
     }
 
-    internal static void EnsureFactoryAvailable(ClientConfig config)
+    private static void EnsureFactoryAvailable(ClientConfig config)
     {
         if (config.HttpClientFactory is not null)
         {
             throw new ElastiCacheIntegrationsConfigurationException(
                 "The AWS SDK client configuration already has an HttpClientFactory; the integration cannot replace it.");
+        }
+    }
+
+    // Keep the SDK configuration untouched until the cache is ready, while excluding
+    // every other integration entry point for that same configuration.
+    internal sealed class ConfigInstallation : IDisposable
+    {
+        private readonly ClientConfig _config;
+
+        public ConfigInstallation(ClientConfig config)
+        {
+            _config = config;
+            lock (InstallationGate)
+            {
+                if (PendingInstallations.Contains(config))
+                {
+                    throw new ElastiCacheIntegrationsConfigurationException(
+                        "An ElastiCache integration installation is already in progress for this AWS SDK client configuration.");
+                }
+
+                EnsureFactoryAvailable(config);
+                PendingInstallations.Add(config);
+            }
+        }
+
+        public void Attach(ElastiCacheIntegrationsHandle handle)
+        {
+            EnsureFactoryAvailable(_config);
+            _config.HttpClientFactory = new ElastiCacheIntegrationsHttpClientFactory(handle, handle._originHandler);
+        }
+
+        public void Dispose()
+        {
+            lock (InstallationGate)
+            {
+                PendingInstallations.Remove(_config);
+            }
         }
     }
 

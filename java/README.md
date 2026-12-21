@@ -87,6 +87,8 @@ The only change to your application is building the client through `install(...)
 
 `install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it throws instead of returning a client that never caches.
 
+Each call to `install` or `installAsync` builds a new SDK client with its own cache session. You can reuse the SDK builder after the call returns or throws. Use separate builders for concurrent installations because AWS SDK builders are mutable and single-threaded.
+
 ## How it works
 
 - **You choose what is cached.** Requests for the tables and operations you choose go through the cache; everything else goes to DynamoDB as it would without ElastiCache Integrations. See [Request routing](#request-routing).

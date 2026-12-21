@@ -590,6 +590,62 @@ public sealed class DynamoDbRoutingTests
         await server.SendAsync(MockCache.Bulk(AllowAll));
     }
 
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneInstallationStartsPerConfigAndFailedStartupAllowsRetry(bool failStartup)
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
+        var options = new ElastiCacheIntegrationsClientOptions
+        {
+            Endpoint = server.Endpoint,
+            CacheName = "test-cache",
+            Region = "us-east-1",
+            CaCertificates = new X509Certificate2Collection(root),
+        };
+        var credentials = new SessionAWSCredentials("test-access-key", "test-secret-key", "test-session-token");
+        Task<ElastiCacheIntegrationsDynamoDBClient> StartAsync() =>
+            ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+                credentials, config, options, origin, TestContext.Current.CancellationToken);
+
+        var startup = StartAsync();
+        await ReadConfigRequestAsync(server);
+
+        Assert.Null(config.HttpClientFactory);
+        var duplicate = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(StartAsync);
+        Assert.Contains("already in progress", duplicate.Message);
+        Assert.False(server.HasPendingConnection);
+
+        await using var otherServer = new MockCache(root);
+        await using var otherClient = await OpenAsync(otherServer, root, origin, AllowAll);
+        Assert.Throws<ElastiCacheIntegrationsConfigurationException>(() => otherClient.Handle.Attach(config));
+        Assert.Null(config.HttpClientFactory);
+
+        if (failStartup)
+        {
+            await server.SendAsync(MockCache.Bulk("""{"refresh_interval":60,"predicates":[{"expr":"undeclared"}]}"""));
+            await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigUnevaluableException>(() => startup);
+            Assert.Null(config.HttpClientFactory);
+            startup = StartAsync();
+            await ReadConfigRequestAsync(server);
+        }
+
+        await server.SendAsync(MockCache.Bulk(AllowAll));
+        await using var client = await startup;
+        var installed = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(StartAsync);
+        Assert.Contains("already has an HttpClientFactory", installed.Message);
+        Assert.False(server.HasPendingConnection);
+
+        var request = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Served(CachedItem));
+        Assert.Equal("cache", (await request).Item["Artist"].S);
+        Assert.Equal(0, origin.Calls);
+    }
+
     private static Task<AmazonWebServiceResponse> CallAsync(AmazonDynamoDBClient client, bool write, CancellationToken cancellationToken) =>
         write
             ? Send(client.PutItemAsync(new PutItemRequest { TableName = "Cached", Item = Get("Cached").Key }, cancellationToken))
