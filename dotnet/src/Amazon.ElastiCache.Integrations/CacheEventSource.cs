@@ -6,8 +6,9 @@ using System.Diagnostics.Tracing;
 namespace Amazon.ElastiCache.Integrations;
 
 /// <summary>
-/// Diagnostic events. Payloads hold library messages only, never tokens or request data. Events
-/// for repeated failures are written for the first and then every 100th consecutive failure.
+/// Diagnostic events. A server error reply contributes only its code to a payload, and other
+/// failures appear as their exception message. Events for repeated failures are written for the
+/// first and then every 100th consecutive failure.
 /// </summary>
 [EventSource(Name = "Amazon-ElastiCache-Integrations")]
 internal sealed class CacheEventSource : EventSource

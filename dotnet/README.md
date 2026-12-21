@@ -139,7 +139,7 @@ CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers
 
 Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
 
-The cache serves requests as the identity that signed in to it, so it serves only requests signed with the access key of the `credentials` passed to `CreateDynamoDBClientAsync`. The integration stays installed on the `AmazonDynamoDBConfig`. Another client created from that configuration, or from one passed to `Handle.Attach`, uses the cache only for requests signed with the same access key. Requests signed with other credentials go directly to DynamoDB, where IAM authorizes them, and the client writes a `RequestSignedWithOtherCredentials` warning.
+The cache serves requests as the identity that signed in to it, so it serves only requests signed with the access key of the `credentials` passed to `CreateDynamoDBClientAsync`. The integration stays installed on the `AmazonDynamoDBConfig`. Another client created from that configuration, or from one passed to `Handle.Attach`, uses the cache only for requests signed with the same access key. Requests signed with other credentials go directly to DynamoDB, where IAM authorizes them, and the client writes a `RequestSignedWithOtherCredentials` warning. A request also goes directly to DynamoDB when reading those `credentials` to compare the key fails.
 
 Requests that go directly to DynamoDB use an HTTP handler built from these `AmazonDynamoDBConfig` settings: `GetWebProxy()`, `ProxyCredentials`, `ConnectTimeout`, `MaxConnectionsPerServer`, and `AllowAutoRedirect`. With AWSSDK.Core 4.1.1 or later, the handler also trusts the certificates in `AWS_CA_BUNDLE`, as the SDK's own HTTP client does. If a later AWSSDK.Core version changes how it applies `AWS_CA_BUNDLE`, those requests fail with `ElastiCacheIntegrationsConfigurationException` while the variable is set. They do not fall back to the system trust store.
 
@@ -221,7 +221,7 @@ The client verifies the cache's TLS certificate and hostname before signing in. 
 
 ## Logging
 
-The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. Payloads never contain tokens, request data, or the text of a server error reply. `ReconnectFailed`, `ReauthenticationFailed`, and `ConfigRefreshFailed` are written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. A server error reply contributes only its code to a payload, because its text can echo what the client sent. Other failures appear as their exception message, which can come from the credential provider or the operating system. `ReconnectFailed`, `ReauthenticationFailed`, and `ConfigRefreshFailed` are written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
 
 | Event | Level | Written when |
 | --- | --- | --- |
