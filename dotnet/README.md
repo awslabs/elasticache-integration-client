@@ -159,6 +159,8 @@ The client periodically confirms its policy with the cache. A successful refresh
 
 **At startup.** `CreateDynamoDBClientAsync` connects to the cache, authenticates, and loads its policy before returning. It retries connection failures within `Reconnect.AttemptTimeoutMs` and throws `ElastiCacheIntegrationsConnectionException` if it runs out of time. An IAM rejection raises `ElastiCacheIntegrationsAuthException`. A cache policy overrides rejection raises `ElastiCacheIntegrationsOverridesRejectedException`.
 
+Each SDK configuration can have one installation in progress. An overlapping installation on the same configuration throws `ElastiCacheIntegrationsConfigurationException` before opening another cache connection. You can retry with the same configuration after startup fails. After a successful installation, use a fresh configuration to create another cache session.
+
 ## Errors
 
 If the cache has no free slot, a request can wait for capacity while reserving a quarter of `CacheRequestTimeoutMs` for the reply. If it runs out of time before it can send, it goes directly to DynamoDB unless `Reconnect.FallbackDurationSeconds` is `0`. An `AUTH_ERROR` reply to a DynamoDB request starts reconnection. That rejected request can go directly to DynamoDB immediately if the fallback policy permits it.
