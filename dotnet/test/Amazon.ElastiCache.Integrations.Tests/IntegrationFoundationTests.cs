@@ -226,39 +226,25 @@ public sealed class IntegrationFoundationTests
         Assert.Equal(1, interceptor.DisposeCalls);
     }
 
-    [Fact]
-    public async Task ThrowingInterceptorDisposeStillDisposesTheSdkClient()
+    [Theory]
+    [InlineData(false, "interceptor dispose failed")]
+    [InlineData(true, "interceptor async dispose failed")]
+    public async Task ThrowingInterceptorStillDisposesTheSdkClient(bool useAsync, string message)
     {
-        var interceptor = new ThrowingDisposeInterceptor();
+        var interceptor = new RecordingInterceptor(_ => null, throwOnDispose: true);
         var client = ElastiCacheIntegrationsClient.CreateDynamoDBClient(
             new AnonymousAWSCredentials(),
             Config(),
             interceptor,
             new RecordingOrigin("origin"));
 
-        var exception = Assert.Throws<InvalidOperationException>(client.Dispose);
+        var exception = useAsync
+            ? await Assert.ThrowsAsync<InvalidOperationException>(() => client.DisposeAsync().AsTask())
+            : Assert.Throws<InvalidOperationException>(client.Dispose);
 
-        Assert.Equal("interceptor dispose failed", exception.Message);
+        Assert.Equal(message, exception.Message);
         Assert.Equal(1, interceptor.DisposeCalls);
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => GetAsync(client));
-    }
-
-    [Fact]
-    public async Task ThrowingInterceptorDisposeAsyncStillDisposesTheSdkClient()
-    {
-        var interceptor = new ThrowingDisposeInterceptor();
-        var client = ElastiCacheIntegrationsClient.CreateDynamoDBClient(
-            new AnonymousAWSCredentials(),
-            Config(),
-            interceptor,
-            new RecordingOrigin("origin"));
-
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => client.DisposeAsync().AsTask());
-
-        Assert.Equal("interceptor async dispose failed", exception.Message);
-        Assert.Equal(1, interceptor.DisposeAsyncCalls);
-        Assert.Equal(0, interceptor.DisposeCalls);
+        Assert.Equal(useAsync ? 1 : 0, interceptor.DisposeAsyncCalls);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => GetAsync(client));
     }
 
@@ -415,11 +401,14 @@ public sealed class IntegrationFoundationTests
     };
 
     private sealed class RecordingInterceptor(
-        Func<HttpRequestMessage, HttpResponseMessage?> response) : IElastiCacheIntegrationsRequestInterceptor
+        Func<HttpRequestMessage, HttpResponseMessage?> response,
+        bool throwOnDispose = false) : IElastiCacheIntegrationsRequestInterceptor
     {
         public int Calls { get; private set; }
 
+        // Total calls to Dispose and DisposeAsync.
         public int DisposeCalls { get; private set; }
+        public int DisposeAsyncCalls { get; private set; }
 
         public HttpRequestMessage? LastRequest { get; private set; }
 
@@ -432,12 +421,22 @@ public sealed class IntegrationFoundationTests
             return ValueTask.FromResult(response(request));
         }
 
-        public void Dispose() => DisposeCalls++;
+        public void Dispose()
+        {
+            DisposeCalls++;
+            if (throwOnDispose)
+            {
+                throw new InvalidOperationException("interceptor dispose failed");
+            }
+        }
 
         public ValueTask DisposeAsync()
         {
             DisposeCalls++;
-            return ValueTask.CompletedTask;
+            DisposeAsyncCalls++;
+            return throwOnDispose
+                ? ValueTask.FromException(new InvalidOperationException("interceptor async dispose failed"))
+                : ValueTask.CompletedTask;
         }
     }
 
@@ -523,29 +522,6 @@ public sealed class IntegrationFoundationTests
 
                 maximum = observed;
             }
-        }
-    }
-
-    private sealed class ThrowingDisposeInterceptor : IElastiCacheIntegrationsRequestInterceptor
-    {
-        public int DisposeCalls { get; private set; }
-
-        public int DisposeAsyncCalls { get; private set; }
-
-        public ValueTask<HttpResponseMessage?> InterceptAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) => ValueTask.FromResult<HttpResponseMessage?>(null);
-
-        public void Dispose()
-        {
-            DisposeCalls++;
-            throw new InvalidOperationException("interceptor dispose failed");
-        }
-
-        public ValueTask DisposeAsync()
-        {
-            DisposeAsyncCalls++;
-            return ValueTask.FromException(new InvalidOperationException("interceptor async dispose failed"));
         }
     }
 
