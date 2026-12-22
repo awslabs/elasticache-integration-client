@@ -406,7 +406,9 @@ public sealed class IntegrationFoundationTests
     {
         public int Calls { get; private set; }
 
+        // Total calls to Dispose and DisposeAsync.
         public int DisposeCalls { get; private set; }
+        public int DisposeAsyncCalls { get; private set; }
 
         public HttpRequestMessage? LastRequest { get; private set; }
 
@@ -418,8 +420,6 @@ public sealed class IntegrationFoundationTests
             LastRequest = request;
             return ValueTask.FromResult(response(request));
         }
-
-        public int DisposeAsyncCalls { get; private set; }
 
         public void Dispose()
         {
