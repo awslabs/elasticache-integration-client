@@ -57,9 +57,9 @@ sourceSets {
 }
 
 dependencies {
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
-    implementation("dev.cel:compiler:0.15.0")
-    implementation("dev.cel:runtime:0.15.0")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.23.1")
+    implementation("dev.cel:compiler:0.16.0")
+    implementation("dev.cel:runtime:0.16.0")
     // IamAuthTokenProvider.newTokenManager() returns a toolkit type, so consumers compile against it.
     api("software.amazon.elasticache:developer-toolkit-elasticache:1.0.0")
 
@@ -77,7 +77,7 @@ dependencies {
     implementation("software.amazon.awssdk:apache-client")
     implementation("software.amazon.awssdk:netty-nio-client")
 
-    errorprone("com.google.errorprone:error_prone_core:2.53.0")
+    errorprone("com.google.errorprone:error_prone_core:2.54.0")
 
     // Optional: for testing with real SDK clients
     testImplementation("software.amazon.awssdk:dynamodb")
