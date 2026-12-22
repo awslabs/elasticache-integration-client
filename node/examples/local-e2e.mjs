@@ -65,6 +65,26 @@ const cached = new DynamoDBClient({ region });
 const key = { id: { S: `elasticache-integrations-example-${randomUUID()}` } };
 const item = { ...key, name: { S: "elasticache-integrations-widget" } };
 
+// Fails a GetItem that the cache did not serve, so read 2 cannot succeed with a stale read from
+// DynamoDB. `install()` calls the handler it wraps only when it sends a request to DynamoDB itself.
+cached.config.requestHandler = new Proxy(cached.config.requestHandler, {
+  get(target, property) {
+    if (property === "handle") {
+      return (request, ...rest) => {
+        const name = Object.keys(request.headers).find(
+          (key) => key.toLowerCase() === "x-amz-target",
+        );
+        if (name !== undefined && request.headers[name].endsWith(".GetItem")) {
+          throw new Error("GetItem went to DynamoDB directly instead of through the cache");
+        }
+        return target.handle(request, ...rest);
+      };
+    }
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
+
 try {
   await install({
     client: cached,
@@ -90,6 +110,18 @@ try {
 
   await timedGet("Read 1, cache miss");
   await origin.send(new DeleteItemCommand({ TableName: table, Key: key }));
+  // Wait until a normal read misses the item, so read 2 returning it is a cache hit.
+  const deleteDeadline = performance.now() + originSettleTimeoutMs;
+  while (
+    (await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item !== undefined
+  ) {
+    if (performance.now() > deleteDeadline) {
+      throw new Error(
+        `DynamoDB did not stop returning ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
+      );
+    }
+    await sleep(10);
+  }
   const found = await timedGet("Read 2, after deleting the item from DynamoDB");
   if (!isDeepStrictEqual(found, item)) {
     throw new Error(`Expected the cache to return the deleted item, got ${JSON.stringify(found)}`);

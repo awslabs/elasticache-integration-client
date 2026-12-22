@@ -3,6 +3,8 @@
 
 package software.amazon.elasticache.integrations.examples;
 
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
 
@@ -22,7 +24,9 @@ public final class LocalE2e {
     public static void main(String[] args) throws Exception {
         E2eSupport.requireTunnelResolution();
         try (E2eSupport e2e = new E2eSupport();
+             SdkHttpClient originHttp = E2eSupport.refuseDirectReads(ApacheHttpClient.create());
              DynamoDbClient cached = e2e.elastiCacheIntegrationsBuilder()
+                     .originHttpClient(originHttp)
                      .install(DynamoDbClient.builder().region(e2e.region))) {
             e2e.seed();
 

@@ -3,6 +3,12 @@
 
 package software.amazon.elasticache.integrations.examples;
 
+import software.amazon.awssdk.http.ExecutableHttpRequest;
+import software.amazon.awssdk.http.HttpExecuteRequest;
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.SdkHttpRequest;
+import software.amazon.awssdk.http.async.AsyncExecuteRequest;
+import software.amazon.awssdk.http.async.SdkAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -17,6 +23,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Configuration and the DynamoDB origin steps shared by the sync and async examples.
@@ -45,6 +52,64 @@ final class E2eSupport implements AutoCloseable {
                 .endpoint(cacheHost + ":" + cachePort)
                 .cacheName(cacheName)
                 .userId(cacheUserId);
+    }
+
+    /**
+     * Wraps the origin HTTP client of a cached client so a GetItem that falls back fails. The
+     * client sends a request through it only when the cache did not serve it, so a GetItem here
+     * means the client sent the read to DynamoDB itself.
+     */
+    static SdkHttpClient refuseDirectReads(SdkHttpClient delegate) {
+        return new SdkHttpClient() {
+            @Override
+            public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
+                requireUncachedOperation(request.httpRequest());
+                return delegate.prepareRequest(request);
+            }
+
+            @Override
+            public String clientName() {
+                return delegate.clientName();
+            }
+
+            @Override
+            public void close() {
+                delegate.close();
+            }
+        };
+    }
+
+    /** Wraps the origin HTTP client of a cached async client as the synchronous overload does. */
+    static SdkAsyncHttpClient refuseDirectReads(SdkAsyncHttpClient delegate) {
+        return new SdkAsyncHttpClient() {
+            @Override
+            public CompletableFuture<Void> execute(AsyncExecuteRequest request) {
+                try {
+                    requireUncachedOperation(request.request());
+                } catch (IllegalStateException e) {
+                    request.responseHandler().onError(e);
+                    return CompletableFuture.failedFuture(e);
+                }
+                return delegate.execute(request);
+            }
+
+            @Override
+            public String clientName() {
+                return delegate.clientName();
+            }
+
+            @Override
+            public void close() {
+                delegate.close();
+            }
+        };
+    }
+
+    private static void requireUncachedOperation(SdkHttpRequest request) {
+        if (request.firstMatchingHeader("X-Amz-Target").orElse("").endsWith(".GetItem")) {
+            throw new IllegalStateException(
+                    "GetItem went to DynamoDB directly instead of through the cache");
+        }
     }
 
     /**

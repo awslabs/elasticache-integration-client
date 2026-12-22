@@ -21,6 +21,8 @@ import boto3
 
 import aws_elasticache_integration_client
 
+ORIGIN_SETTLE_TIMEOUT_MS = 5000
+
 
 def main() -> None:
     load_env(Path(__file__).resolve().parents[2] / ".env")
@@ -47,6 +49,18 @@ def main() -> None:
         user_id=os.environ.get("ELASTICACHE_CACHE_USER_ID"),
         ca_certs=os.environ.get("ELASTICACHE_CA_CERT"),
     )
+    # This reaches into botocore internals only to prove that the read came from the cache.
+    http_session = cached._endpoint.http_session
+    send = http_session.send
+
+    def refuse_direct_reads(request):
+        target = request.headers.get("X-Amz-Target", b"")
+        name = target.decode() if isinstance(target, bytes) else target
+        if name.endswith(".GetItem"):
+            raise RuntimeError("GetItem went to DynamoDB directly instead of through the cache")
+        return send(request)
+
+    http_session.send = refuse_direct_reads
 
     # A fresh ID makes the first read a cache miss.
     key = {"id": {"S": f"elasticache-integrations-example-{uuid.uuid4()}"}}
@@ -54,11 +68,11 @@ def main() -> None:
     try:
         origin.put_item(TableName=table, Item=item)
         # A normal read right after a write can miss the item, and so can the cache's.
-        while "Item" not in origin.get_item(TableName=table, Key=key):
-            time.sleep(0.01)
+        wait_for_origin(origin, table, key, present=True)
 
         timed_get(cached, table, key, "Read 1, cache miss")
         origin.delete_item(TableName=table, Key=key)
+        wait_for_origin(origin, table, key, present=False)
         found = timed_get(cached, table, key, "Read 2, after deleting the item from DynamoDB")
         if found != item:
             raise RuntimeError(f"Expected the cache to return the deleted item, got {found!r}")
@@ -67,6 +81,19 @@ def main() -> None:
         origin.delete_item(TableName=table, Key=key)
         cached.close()
         origin.close()
+
+
+def wait_for_origin(client, table: str, key: dict, *, present: bool) -> None:
+    """Wait until a normal, eventually consistent DynamoDB read finds the item or misses it."""
+    deadline = time.monotonic() + ORIGIN_SETTLE_TIMEOUT_MS / 1000
+    while ("Item" in client.get_item(TableName=table, Key=key)) != present:
+        if time.monotonic() > deadline:
+            state = "return" if present else "stop returning"
+            raise RuntimeError(
+                f"DynamoDB did not {state} {key['id']['S']} within "
+                f"{ORIGIN_SETTLE_TIMEOUT_MS} ms of the write"
+            )
+        time.sleep(0.01)
 
 
 def timed_get(client, table: str, key: dict, label: str) -> dict | None:
