@@ -209,14 +209,17 @@ tasks.jar {
     }
 }
 
-tasks.named<Jar>("sourcesJar") {
-    from("../LICENSE") {
-        into("META-INF")
-        rename { "LICENSE" }
-    }
-    from("../NOTICE") {
-        into("META-INF")
-        rename { "NOTICE" }
+// With -PreleasePublishing, sourcesJar is registered in afterEvaluate, so tasks.named would fail here.
+tasks.withType<Jar>().configureEach {
+    if (name == "sourcesJar") {
+        from("../LICENSE") {
+            into("META-INF")
+            rename { "LICENSE" }
+        }
+        from("../NOTICE") {
+            into("META-INF")
+            rename { "NOTICE" }
+        }
     }
 }
 
