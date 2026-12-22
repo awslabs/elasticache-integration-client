@@ -298,7 +298,8 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
                 catch (ElastiCacheIntegrationsConnectionException error)
                 {
                     lastFailure = error;
-                    await BackoffAsync(options.Reconnect, attempt, deadline.Token).ConfigureAwait(false);
+                    await Task.Delay(ReconnectDelay(options.Reconnect, attempt, Random.Shared.NextDouble()), deadline.Token)
+                        .ConfigureAwait(false);
                 }
             }
         }
@@ -523,9 +524,6 @@ public sealed class ElastiCacheIntegrationsCache : IDisposable, IAsyncDisposable
     /// it, and failure counts are capped at it so they fit an <see cref="int"/>.
     /// </summary>
     internal const int MaxBackoffAttempt = 32;
-
-    private static Task BackoffAsync(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, CancellationToken cancellationToken) =>
-        Task.Delay(ReconnectDelay(policy, attempt, Random.Shared.NextDouble()), cancellationToken);
 
     internal static TimeSpan ReconnectDelay(ElastiCacheIntegrationsReconnectPolicy policy, int attempt, double sample)
     {
