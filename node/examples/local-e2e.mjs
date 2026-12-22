@@ -65,8 +65,8 @@ const cached = new DynamoDBClient({ region });
 const key = { id: { S: `elasticache-integrations-example-${randomUUID()}` } };
 const item = { ...key, name: { S: "elasticache-integrations-widget" } };
 
-// Fails a GetItem that the cache did not serve, so read 2 cannot succeed with a stale read from
-// DynamoDB. `install()` calls the handler it wraps only when it sends a request to DynamoDB itself.
+// Example only: fail a GetItem that fell back to DynamoDB, so a pass proves the cache served read 2.
+// The client itself falls back by design. `install()` calls the handler it wraps only on a fallback.
 cached.config.requestHandler = new Proxy(cached.config.requestHandler, {
   get(target, property) {
     if (property === "handle") {
