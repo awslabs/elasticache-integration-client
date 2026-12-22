@@ -96,32 +96,12 @@ try {
 
   await origin.send(new PutItemCommand({ TableName: table, Item: item }));
   // A normal read right after a write can miss the item, and so can the cache's.
-  const deadline = performance.now() + originSettleTimeoutMs;
-  while (
-    (await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item === undefined
-  ) {
-    if (performance.now() > deadline) {
-      throw new Error(
-        `DynamoDB did not return ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
-      );
-    }
-    await sleep(10);
-  }
+  await waitForOrigin(true);
 
   await timedGet("Read 1, cache miss");
   await origin.send(new DeleteItemCommand({ TableName: table, Key: key }));
   // Wait until a normal read misses the item, so read 2 returning it is a cache hit.
-  const deleteDeadline = performance.now() + originSettleTimeoutMs;
-  while (
-    (await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item !== undefined
-  ) {
-    if (performance.now() > deleteDeadline) {
-      throw new Error(
-        `DynamoDB did not stop returning ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
-      );
-    }
-    await sleep(10);
-  }
+  await waitForOrigin(false);
   const found = await timedGet("Read 2, after deleting the item from DynamoDB");
   if (!isDeepStrictEqual(found, item)) {
     throw new Error(`Expected the cache to return the deleted item, got ${JSON.stringify(found)}`);
@@ -134,6 +114,23 @@ try {
   cached.destroy();
   origin.destroy();
   dns.lookup = originalLookup;
+}
+
+// Waits until a normal, eventually consistent DynamoDB read finds the item or misses it.
+async function waitForOrigin(present) {
+  const deadline = performance.now() + originSettleTimeoutMs;
+  while (
+    ((await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item !== undefined) !==
+    present
+  ) {
+    if (performance.now() > deadline) {
+      const state = present ? "return" : "stop returning";
+      throw new Error(
+        `DynamoDB did not ${state} ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
+      );
+    }
+    await sleep(10);
+  }
 }
 
 async function timedGet(label) {
