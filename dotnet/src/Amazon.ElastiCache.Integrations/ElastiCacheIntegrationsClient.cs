@@ -13,6 +13,11 @@ public static class ElastiCacheIntegrationsClient
     /// Opens a cache session and creates an SDK client that routes eligible DynamoDB requests
     /// through it. The returned client owns the cache session.
     /// </summary>
+    /// <remarks>
+    /// The cache serves only requests signed with <paramref name="credentials"/>, the identity it
+    /// signed in with. <paramref name="config"/> keeps the integration installed, so another client
+    /// created from it also uses the cache for requests signed with the same credentials.
+    /// </remarks>
     public static async Task<ElastiCacheIntegrationsDynamoDBClient> CreateDynamoDBClientAsync(
         AWSCredentials credentials,
         AmazonDynamoDBConfig config,
@@ -22,14 +27,17 @@ public static class ElastiCacheIntegrationsClient
     {
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(config);
+        OptionsValidator.Validate(options);
         using var installation = new ElastiCacheIntegrationsHandle.ConfigInstallation(config);
+        EnsureSameRegion(config, options);
 
         var predicates = new RoutingPredicates();
         var cache = await ElastiCacheIntegrationsCache.OpenAsync(options, credentials, cancellationToken, predicates.Validate)
             .ConfigureAwait(false);
         try
         {
-            var handle = new ElastiCacheIntegrationsHandle(new DynamoDbCacheInterceptor(cache, predicates), originHandler);
+            var handle = new ElastiCacheIntegrationsHandle(
+                new DynamoDbCacheInterceptor(cache, predicates, credentials), originHandler);
             return AttachAndCreateClient(credentials, config, handle, installation);
         }
         catch
@@ -113,6 +121,21 @@ public static class ElastiCacheIntegrationsClient
         {
             config.HttpClientFactory = null;
             throw;
+        }
+    }
+
+    // The cache token is signed for options.Region. The Java, Node.js and Python clients take that
+    // Region from the DynamoDB client, so they cannot send a Region's requests to another Region's cache.
+    private static void EnsureSameRegion(AmazonDynamoDBConfig config, ElastiCacheIntegrationsClientOptions options)
+    {
+        // Reading RegionEndpoint resolves the default Region, as the SDK client constructor does.
+        // It is null when the configuration uses only a ServiceURL.
+        if (config.RegionEndpoint is { } region
+            && !string.Equals(region.SystemName, options.Region, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ElastiCacheIntegrationsConfigurationException(
+                $"ElastiCacheIntegrationsClientOptions.Region is {options.Region}, but the DynamoDB client uses "
+                + $"{region.SystemName}. Set both to the Region of the cache and the table.");
         }
     }
 }

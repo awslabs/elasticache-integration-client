@@ -12,8 +12,8 @@ namespace Amazon.ElastiCache.Integrations.Tests;
 
 public class CacheRuntimeTests
 {
-    private const string Config = """{"version":"1.0","refresh_interval":60}""";
-    private static readonly ElastiCacheIntegrationsRequest Request = new(
+    internal const string Config = """{"version":"1.0","refresh_interval":60}""";
+    internal static readonly ElastiCacheIntegrationsRequest Request = new(
         "POST", "https://dynamodb.us-east-1.amazonaws.com/", new Dictionary<string, string>
         {
             ["X-Amz-Target"] = "DynamoDB_20120810.GetItem",
@@ -307,6 +307,59 @@ public class CacheRuntimeTests
     }
 
     [Theory(Timeout = 15000)]
+    [InlineData("in-band reply")]
+    [InlineData("deferred after cancellation")]
+    [InlineData("deferred before cancellation")]
+    public async Task CallerCancellationKeepsTheConnectionAndDiscardsTheReply(string reply)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        var startup = OpenAsync(server, root, cancellationToken);
+        await HandshakeAsync(server);
+        await using var cache = await startup;
+
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var cancelled = cache.SendAsync(Request, caller.Token);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        if (reply == "deferred before cancellation")
+        {
+            await server.SendAsync("+cancelled\r\n");
+            // An in-band reply to a later request shows that the id was read first.
+            var probe = cache.SendAsync(Request, cancellationToken);
+            Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+            await server.SendAsync(MockCache.Served("probe"));
+            await probe;
+        }
+
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+        var next = cache.SendAsync(Request, cancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        if (reply == "in-band reply")
+        {
+            await server.SendAsync(MockCache.Served("cancelled"));
+        }
+        else
+        {
+            if (reply == "deferred after cancellation")
+            {
+                await server.SendAsync("+cancelled\r\n");
+            }
+
+            await server.SendAsync(MockCache.Push("cancelled", MockCache.Served("cancelled")));
+        }
+
+        await server.SendAsync(MockCache.Served("next", 201));
+        var response = await next;
+        Assert.Equal(201, response.StatusCode);
+        Assert.Equal("next", Encoding.UTF8.GetString(response.Body.Span));
+        Assert.NotNull(cache.CurrentConfig);
+        Assert.False(server.HasPendingConnection);
+    }
+
+    [Theory(Timeout = 15000)]
     [InlineData(true)]
     [InlineData(false)]
     public async Task DisposeStopsAdmissionAndAbortsPendingReplies(bool asyncDispose)
@@ -340,6 +393,7 @@ public class CacheRuntimeTests
     {
         const int cachePolicyTimeoutSeconds = 1;
         var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener(12);
         using var root = TestCertificate.Create();
         await using var server = new MockCache(root);
         var options = Options(server, root, cachePolicyTimeoutSeconds: cachePolicyTimeoutSeconds);
@@ -360,6 +414,11 @@ public class CacheRuntimeTests
         }
 
         await server.WaitForCloseAsync();
+        var stale = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(nameof(CacheEventSource.StaleConfigDropped), stale.EventName);
+        Assert.Equal(EventLevel.Warning, stale.Level);
+        Assert.Equal(new object?[] { cachePolicyTimeoutSeconds }, stale.Payload!.ToArray());
+        Assert.Equal("No config confirmed for 1s; dropping the connection so a new one resolves it", CacheEventListener.Rendered(stale));
         Assert.Null(cache.CurrentConfig);
         await HandshakeAsync(server, config: """{"version":"1.1","refresh_interval":60}""");
         var request = cache.SendAsync(Request, cancellationToken);
@@ -686,7 +745,7 @@ public class CacheRuntimeTests
         Assert.Equal(200, (await next).StatusCode);
     }
 
-    private static async Task WaitUntilElapsedAsync(long start, TimeSpan duration, CancellationToken cancellationToken)
+    internal static async Task WaitUntilElapsedAsync(long start, TimeSpan duration, CancellationToken cancellationToken)
     {
         for (var remaining = duration - Stopwatch.GetElapsedTime(start);
              remaining > TimeSpan.Zero;
@@ -699,7 +758,7 @@ public class CacheRuntimeTests
     private static Task<ElastiCacheIntegrationsCache> OpenAsync(MockCache server, X509Certificate2 root, CancellationToken cancellationToken) =>
         ElastiCacheIntegrationsCache.OpenAsync(Options(server, root), new RotatingCredentials(), cancellationToken);
 
-    private static ElastiCacheIntegrationsClientOptions Options(MockCache server, X509Certificate2? root, string? tlsName = null,
+    internal static ElastiCacheIntegrationsClientOptions Options(MockCache server, X509Certificate2? root, string? tlsName = null,
         int maxPending = 100, int maxResponseSize = 4096, int requestTimeoutMs = 3000, int reauthSeconds = 1800,
         int cachePolicyTimeoutSeconds = 3600, ElastiCacheIntegrationsReconnectPolicy? reconnect = null) => new()
         {
@@ -717,7 +776,7 @@ public class CacheRuntimeTests
             Reconnect = reconnect ?? new() { Jitter = 0 },
         };
 
-    private static async Task<string> HandshakeAsync(MockCache server, string config = Config)
+    internal static async Task<string> HandshakeAsync(MockCache server, string config = Config)
     {
         await server.AcceptAsync();
         var token = await ReadHelloAsync(server);
@@ -726,7 +785,7 @@ public class CacheRuntimeTests
         return token;
     }
 
-    private static async Task<string> ReadHelloAsync(MockCache server)
+    internal static async Task<string> ReadHelloAsync(MockCache server)
     {
         var hello = await server.ReadCommandAsync();
         Assert.Equal(5, hello.Length);
@@ -739,28 +798,41 @@ public class CacheRuntimeTests
         return hello[4];
     }
 
-    private static async Task NegotiateAsync(MockCache server)
+    internal static async Task NegotiateAsync(MockCache server)
     {
         await server.SendAsync("%1\r\n+proto\r\n:3\r\n");
         Assert.Equal(["aws.config", """{"version":"1.0"}"""], await server.ReadCommandAsync());
     }
 
-    private sealed class RotatingCredentials : AWSCredentials
+    internal sealed class RotatingCredentials : AWSCredentials
     {
+        private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _reads;
 
         public bool FailSecondRead { get; init; }
 
+        /// <summary>Makes every asynchronous read after the first wait for <see cref="Release"/>.</summary>
+        public bool HoldLaterReads { get; init; }
+
         public int Reads => Volatile.Read(ref _reads);
 
-        public override ImmutableCredentials GetCredentials() => new($"TEST{Interlocked.Increment(ref _reads)}", "test-signing-key", "session");
+        public void Release() => _released.TrySetResult();
 
-        public override Task<ImmutableCredentials> GetCredentialsAsync()
+        public override ImmutableCredentials GetCredentials() => ForRead(Interlocked.Increment(ref _reads));
+
+        public override async Task<ImmutableCredentials> GetCredentialsAsync()
         {
-            var credentials = GetCredentials();
-            return FailSecondRead && Reads == 2
-                ? Task.FromException<ImmutableCredentials>(new InvalidOperationException("Credentials temporarily unavailable."))
-                : Task.FromResult(credentials);
+            var read = Interlocked.Increment(ref _reads);
+            if (HoldLaterReads && read > 1)
+            {
+                await _released.Task.ConfigureAwait(false);
+            }
+
+            return FailSecondRead && read == 2
+                ? throw new InvalidOperationException("Credentials temporarily unavailable.")
+                : ForRead(read);
         }
+
+        private static ImmutableCredentials ForRead(int read) => new($"TEST{read}", "test-signing-key", "session");
     }
 }

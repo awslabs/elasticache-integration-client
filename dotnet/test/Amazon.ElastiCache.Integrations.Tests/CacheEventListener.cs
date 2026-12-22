@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics.Tracing;
+using System.Globalization;
 using System.Threading.Channels;
 
 namespace Amazon.ElastiCache.Integrations.Tests;
 
-internal sealed class CacheEventListener(int eventId) : EventListener
+internal sealed class CacheEventListener(params int[] eventIds) : EventListener
 {
     public Channel<EventWrittenEventArgs> Events { get; } = Channel.CreateUnbounded<EventWrittenEventArgs>();
 
@@ -14,15 +15,19 @@ internal sealed class CacheEventListener(int eventId) : EventListener
     {
         if (eventSource.Name == "Amazon-ElastiCache-Integrations")
         {
-            EnableEvents(eventSource, EventLevel.Warning);
+            EnableEvents(eventSource, EventLevel.Verbose);
         }
     }
 
     protected override void OnEventWritten(EventWrittenEventArgs eventData)
     {
-        if (eventData.EventId == eventId)
+        if (Array.IndexOf(eventIds, eventData.EventId) >= 0)
         {
             Events.Writer.TryWrite(eventData);
         }
     }
+
+    /// <summary>The event's message as a log sink shows it, with its payload filled in.</summary>
+    public static string Rendered(EventWrittenEventArgs written) =>
+        string.Format(CultureInfo.InvariantCulture, written.Message!, [.. written.Payload!]);
 }
