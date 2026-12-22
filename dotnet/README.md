@@ -101,7 +101,7 @@ Run either example with `dotnet run --no-restore`. It prints `42` when the item 
 | --- | --- | --- |
 | `Endpoint` | required | Cache endpoint as `host:port`. |
 | `CacheName` | required | ElastiCache resource name used for IAM signing. |
-| `Region` | required | AWS Region of the cache. Set the DynamoDB client's Region in `AmazonDynamoDBConfig`. |
+| `Region` | required | AWS Region of the cache and the table. `CreateDynamoDBClientAsync` throws `ElastiCacheIntegrationsConfigurationException` if `AmazonDynamoDBConfig.RegionEndpoint` is a different Region. |
 | `UserId` | `default.iam-user` | IAM-enabled ElastiCache user ID. See [Authentication](#authentication). |
 | `CaCertificates` | system trust store | Custom trusted root certificates for cache TLS. These replace the system trust store. |
 | `TlsServerName` | endpoint host | Name used for TLS SNI and certificate verification. |
@@ -139,6 +139,10 @@ CEL routing predicates reserve `service`, `operation`, `method`, `url`, `headers
 
 Predicate declines, requests with non-bufferable content, and requests that exceed the 16 MiB cache frame limit go directly to DynamoDB as originally signed. Direct synchronous HTTP calls also use the SDK's origin path. These routing decisions apply regardless of the fallback setting.
 
+The cache serves requests as the identity that signed in to it, so it serves only requests signed with the access key of the `credentials` passed to `CreateDynamoDBClientAsync`. The integration stays installed on the `AmazonDynamoDBConfig`. Another client created from that configuration, or from one passed to `Handle.Attach`, uses the cache only for requests signed with the same access key. Requests signed with other credentials go directly to DynamoDB, where IAM authorizes them, and the client writes a `RequestSignedWithOtherCredentials` warning. A request also goes directly to DynamoDB when reading those `credentials` to compare the key fails.
+
+Requests that go directly to DynamoDB use an HTTP handler built from these `AmazonDynamoDBConfig` settings: `GetWebProxy()`, `ProxyCredentials`, `ConnectTimeout`, `MaxConnectionsPerServer`, and `AllowAutoRedirect`. With AWSSDK.Core 4.1.1 or later, the handler also trusts the certificates in `AWS_CA_BUNDLE`, as the SDK's own HTTP client does. If a later AWSSDK.Core version changes how it applies `AWS_CA_BUNDLE`, those requests fail with `ElastiCacheIntegrationsConfigurationException` while the variable is set. They do not fall back to the system trust store.
+
 ## Cache policy timeout
 
 The client periodically confirms its policy with the cache. A successful refresh renews the policy, including when the cache replies that there is no update. If a refresh fails, the client uses the last confirmed policy. When a refresh fails after `CachePolicyTimeoutSeconds` without confirmation, the client drops the connection and reconnects to obtain a fresh policy. Requests during that outage follow [Reconnection and fallback](#reconnection-and-fallback).
@@ -161,7 +165,7 @@ If the cache has no free slot, a request can wait for capacity while reserving a
 
 To continue with a plain DynamoDB client after an ElastiCache startup error, replace the client creation in the [After example](#after) with the following. The base exception covers connection failures, IAM rejections, and overrides rejections. It also covers invalid configuration and unevaluable routing predicates.
 
-The factory throws `ElastiCacheIntegrationsConfigurationException` before connecting for invalid options, such as a malformed `Endpoint`, or when the SDK configuration already has an `HttpClientFactory`. It throws `ElastiCacheIntegrationsConfigUnevaluableException` if the cache supplies a policy whose routing predicates cannot be compiled. The catch below logs these errors and continues without caching.
+The factory throws `ElastiCacheIntegrationsConfigurationException` before connecting for invalid options, such as a malformed `Endpoint`, when `Region` differs from the SDK configuration's `RegionEndpoint`, or when the SDK configuration already has an `HttpClientFactory`. It throws `ElastiCacheIntegrationsConfigUnevaluableException` if the cache supplies a policy whose routing predicates cannot be compiled. The catch below logs these errors and continues without caching.
 
 ```csharp
 using var dynamodb = await CreateClientAsync();
@@ -213,11 +217,26 @@ Grant the application's IAM identity `elasticache:Connect` on both the cache and
 }
 ```
 
-The client verifies the cache's TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected or the credential provider fails, the client retries with backoff on the open connection.
+The client verifies the cache's TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected, or the credential provider fails or takes longer than `CacheRequestTimeoutMs`, the client retries with backoff on the open connection. The connection closes only when the cache does not answer `AUTH` within `CacheRequestTimeoutMs` or sends an unexpected reply.
 
 ## Logging
 
-The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` to capture them. The error events are `ConfigRefreshRejected` when the cache rejects overrides during refresh, `RefreshConfigUnevaluable` when a refresh supplies an unevaluable CEL predicate, and `ReconnectConfigUnevaluable` when a reconnect supplies an unevaluable predicate.
+The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. A server error reply contributes only its code to a payload, because its text can echo what the client sent. Other failures appear as their exception message, which can come from the credential provider or the operating system. `ReauthenticationFailed` is written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
+
+| Event | Level | Written when |
+| --- | --- | --- |
+| `ConfigRefreshRejected` | Error | The cache rejects the overrides during a config refresh. |
+| `RefreshConfigUnevaluable` | Error | A config refresh supplies an unevaluable CEL predicate. |
+| `ReconnectConfigUnevaluable` | Error | A reconnect supplies an unevaluable CEL predicate. |
+| `ReconnectConfigRejected` | Error | The cache rejects the overrides during a reconnect. |
+| `ReservedPredicateVariable` | Warning | A predicate variable uses a reserved name and is ignored. |
+| `RequestSignedWithOtherCredentials` | Warning | A request signed with other credentials goes directly to DynamoDB. Written for the 1st, 100th, 200th, and so on such request. |
+| `ConnectionLost` | Warning | The cache connection closes. The payload is the reason. |
+| `ReauthenticationFailed` | Warning | Reauthentication fails. The payload is the error and the number of consecutive failures. |
+| `ConfigRefreshFailed` | Warning | A config refresh fails for a reason other than the error events above. The payload is the error. |
+| `StaleConfigDropped` | Warning | The client drops the connection because `CachePolicyTimeoutSeconds` passed without a confirmed policy. |
+| `Reconnected` | Informational | A reconnect succeeds. The payload is the number of attempts it took. |
+| `ReconnectFailed` | Verbose | A reconnect attempt fails. The payload is the attempt number, the error, and the delay in seconds before the next attempt. |
 
 ## Cache runtime
 
@@ -233,7 +252,7 @@ The runtime verifies the cache certificate and host name over TLS. `CaCertificat
 
 `Reconnect.AttemptTimeoutMs` sets one deadline for startup, including IAM token generation, `HELLO 3 AUTH`, initial `aws.config`, retries of connection failures, and backoff. During an outage, standalone `SendAsync` calls wait until the shared deadline measured from connection loss and then fail while the cache is still disconnected. The exception includes the last reconnect error when available. Background reconnect gets a fresh deadline for each attempt and keeps trying with exponential backoff, capped before applying jitter. Within a connection attempt, `ConnectTimeoutMs` also bounds TCP and TLS. Once connected, `CacheRequestTimeoutMs` bounds cache requests, reauthentication, and config refresh. Both refresh and reauthentication run on independent jittered schedules for the life of the session.
 
-The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Standalone `SendAsync` calls above the concurrency limit fail before encoding. Connection loss, an invalid frame, or cancellation or timeout while waiting for an in-band reply can close the connection and fail pending requests. A timed-out deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
+The runtime accepts up to 100 concurrent requests and up to 16 MiB per RESP frame. Standalone `SendAsync` calls above the concurrency limit fail before encoding. Connection loss, an invalid frame, a timeout while waiting for an in-band reply, or cancellation while a command is being written closes the connection and fails pending requests. If the caller cancels a request after it is sent, the connection stays open: the runtime reads the reply in order and discards it, as the Java and Node.js clients do. The request holds its connection slot until that reply arrives. A timed-out or cancelled deferred request releases its slot and the runtime discards its late push. The runtime never replays a failed request.
 
 The SDK interceptor seam lets callers supply their own routing policy. `ElastiCacheIntegrationsCacheUnavailableException` derives from `HttpRequestException`, so the AWS SDK can retry it according to its configured policy. If retries are exhausted, the SDK propagates the named cache exception. An interceptor can decline the request to send the original signed request to the origin.
 

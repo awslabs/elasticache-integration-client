@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Net;
+using Amazon.Runtime;
 
 namespace Amazon.ElastiCache.Integrations;
 
-internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cache, RoutingPredicates predicates)
+internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cache, RoutingPredicates predicates, AWSCredentials credentials)
     : IElastiCacheIntegrationsRequestInterceptor
 {
     private static readonly string[] AdditionalExcludedHeaders = ["host", "x-amz-content-sha256"];
 
     private const string TargetPrefix = "DynamoDB_20120810.";
+
+    private const string CredentialField = "Credential=";
+
+    private long _otherCredentialRequests;
 
     public async ValueTask<HttpResponseMessage?> InterceptAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
@@ -29,6 +34,21 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
                 && contentType != typeof(StringContent))
             || content.Headers.ContentLength is not (>= 0 and < ElastiCacheIntegrationsProtocol.MaxRequestFrameBytes))
         {
+            return null;
+        }
+
+        // The cache serves a request as the identity that signed in to it. A request signed with other
+        // credentials, such as one from another client created from the same configuration, goes to
+        // DynamoDB as signed, so IAM authorizes it for its own identity. The Java client does the same
+        // for a request that overrides its credentials.
+        if (!await IsSignedWithCacheCredentialsAsync(request, cancellationToken).ConfigureAwait(false))
+        {
+            if (CacheEventSource.ShouldReport(Interlocked.Increment(ref _otherCredentialRequests)))
+            {
+                CacheEventSource.Log.RequestSignedWithOtherCredentials();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
             return null;
         }
 
@@ -70,6 +90,48 @@ internal sealed class DynamoDbCacheInterceptor(ElastiCacheIntegrationsCache cach
 
         cancellationToken.ThrowIfCancellationRequested();
         return cached is null ? null : ToHttpResponse(cached, request);
+    }
+
+    private async ValueTask<bool> IsSignedWithCacheCredentialsAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (SigningAccessKey(request) is not { } accessKey)
+        {
+            return false;
+        }
+
+        try
+        {
+            // The SDK has just read the same provider to sign the request, so this is normally its cached value.
+            var current = await credentials.GetCredentialsAsync().ConfigureAwait(false);
+            return string.Equals(current?.AccessKey, accessKey, StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The SDK signed the request, so it can still send it to DynamoDB. A provider's own
+            // timeout can surface as a cancellation that the caller did not request.
+            return false;
+        }
+    }
+
+    /// <summary>The access key ID in a SigV4 <c>Authorization</c> header, or null when there is none.</summary>
+    internal static string? SigningAccessKey(HttpRequestMessage request)
+    {
+        // For example: AWS4-HMAC-SHA256 Credential=AKID/20261218/us-east-1/dynamodb/aws4_request, SignedHeaders=..., Signature=...
+        if (!request.Headers.NonValidated.TryGetValues("authorization", out var values) || values.Count != 1)
+        {
+            return null;
+        }
+
+        var header = values.ToString();
+        var start = header.IndexOf(CredentialField, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return null;
+        }
+
+        start += CredentialField.Length;
+        var end = header.IndexOf('/', start);
+        return end > start ? header[start..end] : null;
     }
 
     private static string? GetOperation(HttpRequestMessage request)
