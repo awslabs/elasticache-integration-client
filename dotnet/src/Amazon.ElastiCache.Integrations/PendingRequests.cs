@@ -20,6 +20,9 @@ internal sealed class PendingSlot
 
     internal void Resolve(RespValue value) => _reply.TrySetResult(value);
 
+    /// <summary>Ends the wait for a slot whose caller stopped waiting. The slot can stay in the FIFO.</summary>
+    internal void Cancel() => _reply.TrySetCanceled();
+
     /// <summary>Fails the slot and observes the fault if its caller has already stopped waiting.</summary>
     internal void Fail(Exception error)
     {
@@ -107,6 +110,12 @@ internal sealed class PendingRequests(int maxPending)
             }
 
             _fifo.Dequeue();
+            if (head.Reply.IsCompleted)
+            {
+                // Its caller stopped waiting, so the push for this id is discarded.
+                return true;
+            }
+
             head.RequestId = requestId;
             _deferred.Add(requestId, head);
 
@@ -141,6 +150,20 @@ internal sealed class PendingRequests(int maxPending)
 
             _deferred.Remove(id);
             return true;
+        }
+    }
+
+    /// <summary>
+    /// Stops waiting for a sent command whose caller cancelled. A deferred command is released now
+    /// and its late push is discarded. A command still waiting in band keeps its FIFO place until
+    /// its reply is read and discarded, so later replies still reach their own commands.
+    /// </summary>
+    public void Abandon(PendingSlot slot)
+    {
+        lock (_lock)
+        {
+            TryAbandonDeferred(slot);
+            slot.Cancel();
         }
     }
 
