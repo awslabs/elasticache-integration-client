@@ -3,6 +3,8 @@
 
 """Tests for aws_elasticache_integration_client.config_policy."""
 
+import enum
+
 import pytest
 
 from aws_elasticache_integration_client.config_policy import (
@@ -15,6 +17,13 @@ from aws_elasticache_integration_client.exceptions import ElastiCacheIntegration
 def test_the_default_window_is_one_hour():
     """An unspecified staleness duration is one hour."""
     assert ConfigPolicy().staleness_duration == DEFAULT_STALENESS_DURATION == 3600
+
+
+def test_policy_accepts_an_int_enum_duration():
+    class Window(enum.IntEnum):
+        TEN_MINUTES = 600
+
+    assert ConfigPolicy(staleness_duration=Window.TEN_MINUTES).staleness_duration == 600
 
 
 @pytest.mark.parametrize("bad", ["3600", 3600.0, True, None, 0, -1])
