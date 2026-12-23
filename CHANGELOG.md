@@ -7,7 +7,7 @@
 * Java: The client now opens 32 connections to the cache by default instead of 1, so throughput grows with the number of application threads. Set `connectionPoolSize(1)` to keep a single connection. See [Connections](java/README.md#connections) ([#330](https://github.com/awslabs/elasticache-integration-client/pull/330))
 * Python: Add `connection_pool_size` to `ElastiCacheIntegrationsClientConfiguration`, 1 by default. More connections let a small request wait behind a large reply less often, but don't raise throughput. See [Connections](python/README.md#connections) ([#331](https://github.com/awslabs/elasticache-integration-client/pull/331))
 * Node.js: Add `connectionPoolSize` to `clientConfiguration`, 1 by default. More connections don't raise throughput or shorten the wait behind a large reply, because one event loop thread runs every connection. See [Connections](node/README.md#connections) ([#333](https://github.com/awslabs/elasticache-integration-client/pull/333))
-* .NET: Add a preview `net8.0` client that sends AWS SDK for .NET v4 DynamoDB requests through the cache and serves cacheable responses. It has no published package yet ([#295](https://github.com/awslabs/elasticache-integration-client/pull/295))
+* .NET: Add a preview `net8.0` client that sends supported AWS SDK for .NET v4 DynamoDB requests through the cache and serves cacheable responses. It uses IAM-authenticated cache connections and falls back to DynamoDB ([#295](https://github.com/awslabs/elasticache-integration-client/pull/295)). The first NuGet release candidate is `Amazon.ElastiCache.Integrations` version `0.0.1-preview` ([#389](https://github.com/awslabs/elasticache-integration-client/pull/389)).
 
 ### Fixes
 

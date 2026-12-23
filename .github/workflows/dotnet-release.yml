@@ -1,0 +1,159 @@
+name: .NET Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact package version from the .NET project
+        required: true
+        type: string
+      mode:
+        description: Validate a package, check NuGet login, or publish
+        type: choice
+        default: validate
+        options:
+          - validate
+          - verify-login
+          - publish
+
+permissions: {}
+
+concurrency:
+  group: dotnet-release
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  package:
+    name: Validate and pack the release candidate
+    if: github.repository == 'awslabs/elasticache-integration-client' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: dotnet/global.json
+      - name: Verify the package and export the smoke-tested file
+        working-directory: dotnet
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 test/verify_package.py --release "$VERSION" --output-dir "$RUNNER_TEMP/dotnet-release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotnet-release-package
+          path: ${{ runner.temp }}/dotnet-release/*.nupkg
+          if-no-files-found: error
+          retention-days: 30
+
+  test:
+    name: Run .NET CI
+    needs: package
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dotnet-ci.yml
+
+  alignment:
+    name: Run .NET alignment tests
+    needs: package
+    permissions:
+      contents: read
+    uses: ./.github/workflows/alignment-ci.yml
+    with:
+      python: false
+      java: false
+      node: false
+      dotnet: true
+
+  publish:
+    name: Authenticate and optionally publish to NuGet.org
+    needs: [package, test, alignment]
+    if: >-
+      github.repository == 'awslabs/elasticache-integration-client' &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.mode == 'verify-login' || inputs.mode == 'publish')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/Amazon.ElastiCache.Integrations/${{ inputs.version }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.mode == 'publish'
+        with:
+          name: dotnet-release-package
+          path: artifacts
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: inputs.mode == 'publish'
+        with:
+          dotnet-version: 8.0.x
+      - name: Check the NuGet account setting
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: test -n "$NUGET_USER" || { echo "::error::Set NUGET_USER in the nuget environment"; exit 1; }
+      - name: Exchange GitHub OIDC for a one-hour NuGet key
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        id: login
+        with:
+          user: ${{ secrets.NUGET_USER }}
+      - name: Verify the key and publish in publish mode
+        shell: bash
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          MODE: ${{ inputs.mode }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          test -n "$NUGET_API_KEY" || { echo "::error::NuGet did not return a key"; exit 1; }
+          echo "::add-mask::$NUGET_API_KEY"
+          if [[ "$MODE" == publish ]]; then
+            dotnet nuget push "artifacts/Amazon.ElastiCache.Integrations.$VERSION.nupkg" \
+              --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          else
+            echo "NuGet trusted publishing login succeeded."
+          fi
+
+  # If NuGet.org accepts the upload but the publish job fails, a retry can return HTTP 409 and skip verification.
+  # Once the version is indexed, check out the original release commit and run
+  # python3 test/verify_package.py --published <version> from dotnet/.
+  verify:
+    name: Smoke test the published package
+    needs: publish
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: dotnet/global.json
+      - name: Wait for indexing and install the exact version from NuGet.org
+        working-directory: dotnet
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          index=https://api.nuget.org/v3-flatcontainer/amazon.elasticache.integrations/index.json
+          for attempt in {1..40}; do
+            if curl --fail --silent --max-time 10 "$index" | jq -e --arg version "${VERSION,,}" '.versions | index($version)' >/dev/null; then
+              python3 test/verify_package.py --published "$VERSION"
+              exit 0
+            fi
+            echo "Waiting for $VERSION to appear on NuGet.org ($attempt/40)"
+            sleep 30
+          done
+          echo "::error::NuGet.org did not index $VERSION before the deadline"
+          exit 1

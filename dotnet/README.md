@@ -276,6 +276,7 @@ dotnet build -c Release -warnaserror --no-restore
 dotnet test -c Release --no-build --no-restore
 dotnet test -c Release --no-build --no-restore --filter 'Category!=alignment' -p:CollectCoverage=true
 python3 test/verify_package.py
+python3 -B -m unittest discover -s test -p test_verify_package.py
 ```
 
 CI runs the unit suite on .NET 8 and .NET 10 on Ubuntu. Runtime and SDK routing tests use a loopback TLS server and synthetic AWS credentials. The coverage gate requires 95% line and 90% branch coverage for the library. The separate alignment job runs the conformance tests against `shared/protocol-vectors.json` and `shared/sdk-request-cases.json`.
