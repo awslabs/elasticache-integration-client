@@ -3,6 +3,3 @@
 # GitHub requests a review from these owners on every pull request.
 
 * @awslabs/elasticache-integration-client-maintainers
-
-# NuGet trusted publishing is tied to this workflow file.
-/.github/workflows/dotnet-release.yml @awslabs/elasticache-integration-client-maintainers
