@@ -80,8 +80,12 @@ def smoke(version, directory, local_feed=None):
     config.write(config_file, encoding="utf-8", xml_declaration=True)
 
     dotnet("add", "package", PACKAGE_ID, "--version", f"[{version}]", "--no-restore", cwd=directory)
-    dotnet("restore", "--configfile", config_file, "--packages", directory / "packages", cwd=directory)
-    dotnet("run", "-c", "Release", "--no-restore", cwd=directory)
+    dotnet(
+        "restore", "-warnaserror", "--configfile", config_file,
+        "--packages", directory / "packages", cwd=directory,
+    )
+    dotnet("build", "-c", "Release", "-warnaserror", "--no-restore", cwd=directory)
+    dotnet("run", "-c", "Release", "--no-build", "--no-restore", cwd=directory)
 
 
 def validate(directory, release_version=None, output_dir=None):

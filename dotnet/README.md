@@ -264,6 +264,10 @@ Both `Dispose()` and `DisposeAsync()` close the connection immediately and fail 
 
 Run from this directory. The preview builds the ElastiCache developer toolkit from a pinned Git submodule and includes its assembly in the client package. Switch to a NuGet dependency when `AWS.DeveloperToolkit.ElastiCache` is published.
 
+The client build uses the checked-in `Amazon.ElastiCache.Integrations.snk` for its strong-name identity. Keep this key across releases to preserve the public key token. The bundled Toolkit uses its own strong-name key.
+
+The client and test `.snk` files contain key pairs and are intentionally checked in so anyone can reproduce the signed builds. `InternalsVisibleTo` records the test assembly's public key in the client metadata. The smoke test pins the client's public key token, a public assembly identifier, to catch accidental key rotation. Strong names provide assembly identity. Publisher authentication requires a separate signing credential.
+
 ```sh
 git submodule update --init -- vendor/developer-toolkit-elasticache
 dotnet restore --locked-mode
@@ -287,4 +291,4 @@ dotnet run -c Release --project test/Amazon.ElastiCache.Integrations.LiveTests
 
 `Clients` opens the cached client once per run. Its origin handler fails any GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or BatchWriteItem that goes to DynamoDB directly instead of through the cache. `Items.DeleteFromOriginAsync` waits until DynamoDB stops returning the item, so a later read of it is a cache hit. The run fails when a required variable is missing. `dotnet test` does not run these tests, and `dotnet build` compiles them. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the .NET CI workflow compiles them but never runs them.
 
-NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.
+NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and builds a standalone strong-named .NET 8 consumer with warnings treated as errors. The smoke test checks the strong names of the assemblies supplied by the package and exercises the SDK interceptor and bundled Toolkit.

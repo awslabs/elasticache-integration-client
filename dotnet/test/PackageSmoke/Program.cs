@@ -2,11 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Net;
+using System.Reflection;
+using System.Reflection.PortableExecutable;
 using Amazon;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Amazon.ElastiCache.Integrations;
 using Amazon.Runtime;
+
+var clientToken = RequireStrongName("Amazon.ElastiCache.Integrations.dll");
+if (clientToken != "9DAC2EFCA822EA67")
+{
+    throw new InvalidOperationException("The packaged ElastiCache integration assembly identity changed.");
+}
+
+var toolkitToken = RequireStrongName("AWS.DeveloperToolkit.ElastiCache.dll");
+if (toolkitToken == clientToken)
+{
+    throw new InvalidOperationException("The ElastiCache integration and Toolkit must use distinct strong-name keys.");
+}
+
+RequireStrongName("PackageSmoke.dll");
 
 using var origin = new RejectingOrigin();
 await using var client = ElastiCacheIntegrationsClient.CreateDynamoDBClient(
@@ -41,6 +57,25 @@ try
 catch (ElastiCacheIntegrationsConfigurationException error) when (error.Message.Contains("UserId"))
 {
     // Toolkit validation runs before opening a cache connection.
+}
+
+static string RequireStrongName(string fileName)
+{
+    var path = Path.Combine(AppContext.BaseDirectory, fileName);
+    var token = AssemblyName.GetAssemblyName(path).GetPublicKeyToken();
+    using var assembly = new PEReader(File.OpenRead(path));
+    var header = assembly.PEHeaders.CorHeader;
+    if (token is not { Length: 8 } || header is null || !header.Flags.HasFlag(CorFlags.StrongNameSigned)
+        || header.StrongNameSignatureDirectory.Size == 0
+        || !assembly.GetSectionData(header.StrongNameSignatureDirectory.RelativeVirtualAddress)
+            .GetContent(0, header.StrongNameSignatureDirectory.Size).AsSpan().ContainsAnyExcept((byte)0))
+    {
+        throw new InvalidOperationException($"{fileName} must have a strong-name signature.");
+    }
+
+    var publicKeyToken = Convert.ToHexString(token);
+    Console.WriteLine($"{fileName} public key token: {publicKeyToken}");
+    return publicKeyToken;
 }
 
 sealed class SmokeInterceptor : IElastiCacheIntegrationsRequestInterceptor

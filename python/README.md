@@ -49,7 +49,7 @@ The only change to your application is the call to `install(...)`; see [Configur
 
 `install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it raises instead of leaving a client that never caches.
 
-A second `install()` on the same client raises `ElastiCacheIntegrationsConfigError` while installation is in progress or the cache is attached. If you call `close()` during startup, installation raises `ElastiCacheIntegrationsConnectionError` and cleans up the cache resources.
+A second `install()` on the same client raises `ElastiCacheIntegrationsConfigError` while installation is in progress or the cache is attached. Calling `close()` during cache startup closes the opening connections, interrupts startup retries, and causes `install()` to raise `ElastiCacheIntegrationsConnectionError` without attaching the cache hook.
 
 ## How it works
 
