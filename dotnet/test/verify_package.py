@@ -113,10 +113,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.release is None) != (args.output_dir is None):
         parser.error("--release and --output-dir must be provided together")
-    if args.release is not None:
-        changelog_lines = (DOTNET_DIR / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-        if f"## {args.release}" not in changelog_lines:
-            raise SystemExit(f"No .NET changelog entry for version {args.release}.")
 
     with tempfile.TemporaryDirectory(prefix="dotnet-package-") as temp:
         directory = Path(temp).resolve()

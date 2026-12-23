@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact version from the .NET project and changelog
+        description: Exact package version from the .NET project
         required: true
         type: string
       mode:
@@ -52,14 +52,17 @@ jobs:
           name: dotnet-release-package
           path: ${{ runner.temp }}/dotnet-release/*.nupkg
           if-no-files-found: error
+          retention-days: 30
 
   test:
+    name: Run .NET CI
     needs: package
     permissions:
       contents: read
     uses: ./.github/workflows/dotnet-ci.yml
 
   alignment:
+    name: Run .NET alignment tests
     needs: package
     permissions:
       contents: read
@@ -79,7 +82,9 @@ jobs:
       (inputs.mode == 'verify-login' || inputs.mode == 'publish')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: nuget
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/Amazon.ElastiCache.Integrations/${{ inputs.version }}
     permissions:
       id-token: write
     steps:

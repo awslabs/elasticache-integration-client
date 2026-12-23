@@ -291,7 +291,7 @@ NuGet audits the locked direct and transitive dependencies during restore. When 
 
 ## Publishing to NuGet.org
 
-The [release workflow](../.github/workflows/dotnet-release.yml) is dispatched manually from `main`. Update the package version in the [project file](src/Amazon.ElastiCache.Integrations/Amazon.ElastiCache.Integrations.csproj) and add the exact version as a `##` heading in the [.NET changelog](CHANGELOG.md) before dispatching.
+The [release workflow](../.github/workflows/dotnet-release.yml) is dispatched manually from `main`. Before dispatching, update the package version in the [project file](src/Amazon.ElastiCache.Integrations/Amazon.ElastiCache.Integrations.csproj) and record the .NET changes in the [repository changelog](../CHANGELOG.md). The requested version must match the version in the packed NuGet metadata.
 
 - `validate` runs the package checks, .NET CI and alignment tests and saves the validated package as a workflow artifact. This is the default.
 - `verify-login` also checks that the NuGet.org trusted publishing policy accepts the workflow's GitHub OIDC token. It uploads no package to NuGet.org.

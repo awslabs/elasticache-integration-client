@@ -46,16 +46,7 @@ class ReleasePackageTests(unittest.TestCase):
             patch.object(verify_package, "inspect_package", return_value=({}, "1.2.3")),
             self.assertRaisesRegex(SystemExit, "does not match package version"),
         ):
-            verify_package.validate(self.directory, "2.3.4", self.output)
-        self.assertFalse(self.output.exists())
-
-    def test_release_requires_an_exact_changelog_heading(self):
-        with (
-            patch.object(verify_package, "DOTNET_DIR", self.directory),
-            self.assertRaisesRegex(SystemExit, "No .NET changelog entry for version"),
-        ):
-            (self.directory / "CHANGELOG.md").write_text("## 1.2.3-preview\n", encoding="utf-8")
-            verify_package.main(["--release", "1.2.3", "--output-dir", str(self.output)])
+            verify_package.main(["--release", "2.3.4", "--output-dir", str(self.output)])
         self.assertFalse(self.output.exists())
 
     def test_published_smoke_restores_the_exact_version_from_nuget_org(self):
