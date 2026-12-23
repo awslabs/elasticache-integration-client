@@ -251,16 +251,18 @@ class ElastiCacheIntegrationsClientTest {
     }
 
     @Test
-    void clientCanBeInstalledAgainAfterClose() {
+    void builderCanInstallASecondClientWhileTheFirstIsOpen() {
         DynamoDbClientBuilder builder = appBuilder();
-        cacheBuilder().install(builder).close();
-        assertTrue(
-                builder.overrideConfiguration().executionInterceptors().isEmpty(),
-                "install leaves the application's builder as it was");
-
         replyWithTables("from-cache");
-        try (DynamoDbClient client = cacheBuilder().install(builder)) {
-            assertEquals(Collections.singletonList("from-cache"), client.listTables().tableNames());
+        try (DynamoDbClient first = cacheBuilder().install(builder)) {
+            assertTrue(
+                    builder.overrideConfiguration().executionInterceptors().isEmpty(),
+                    "install leaves the application's builder as it was");
+            try (DynamoDbClient second = cacheBuilder().install(builder)) {
+                assertNotSame(first, second);
+                assertEquals(Collections.singletonList("from-cache"), second.listTables().tableNames());
+            }
+            assertEquals(Collections.singletonList("from-cache"), first.listTables().tableNames());
         }
     }
 

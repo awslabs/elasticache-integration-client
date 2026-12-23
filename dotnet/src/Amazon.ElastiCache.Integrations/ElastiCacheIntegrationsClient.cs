@@ -28,7 +28,7 @@ public static class ElastiCacheIntegrationsClient
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(config);
         OptionsValidator.Validate(options);
-        ElastiCacheIntegrationsHandle.EnsureFactoryAvailable(config);
+        using var installation = new ElastiCacheIntegrationsHandle.ConfigInstallation(config);
         EnsureSameRegion(config, options);
 
         var predicates = new RoutingPredicates();
@@ -36,8 +36,9 @@ public static class ElastiCacheIntegrationsClient
             .ConfigureAwait(false);
         try
         {
-            return CreateDynamoDBClient(
-                credentials, config, new DynamoDbCacheInterceptor(cache, predicates, credentials), originHandler);
+            var handle = new ElastiCacheIntegrationsHandle(
+                new DynamoDbCacheInterceptor(cache, predicates, credentials), originHandler);
+            return AttachAndCreateClient(credentials, config, handle, installation);
         }
         catch
         {
@@ -87,7 +88,31 @@ public static class ElastiCacheIntegrationsClient
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(interceptor);
 
-        var handle = Install(config, interceptor, originHandler);
+        var handle = new ElastiCacheIntegrationsHandle(interceptor, originHandler);
+        ElastiCacheIntegrationsHandle.ConfigInstallation? installation = null;
+        try
+        {
+            installation = new(config);
+            return AttachAndCreateClient(credentials, config, handle, installation);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+        finally
+        {
+            installation?.Dispose();
+        }
+    }
+
+    private static ElastiCacheIntegrationsDynamoDBClient AttachAndCreateClient(
+        AWSCredentials credentials,
+        AmazonDynamoDBConfig config,
+        ElastiCacheIntegrationsHandle handle,
+        ElastiCacheIntegrationsHandle.ConfigInstallation installation)
+    {
+        installation.Attach(handle);
         try
         {
             return new ElastiCacheIntegrationsDynamoDBClient(credentials, config, handle);
@@ -95,7 +120,6 @@ public static class ElastiCacheIntegrationsClient
         catch
         {
             config.HttpClientFactory = null;
-            handle.Dispose();
             throw;
         }
     }

@@ -23,6 +23,7 @@
 * Python: `ElastiCacheIntegrationsClientConfiguration` now raises `ElastiCacheIntegrationsConfigError` for a timeout above 2147483647 ms, or a `fallback_duration` or `cache_policy_timeout` above 10**9 s. Before, a value too large for Python's timers made `install()` hang or raised a raw `OverflowError` ([#361](https://github.com/awslabs/elasticache-integration-client/pull/361))
 * Node.js and Python: A second `install()` on a DynamoDB client while the first is still starting now raises `ElastiCacheIntegrationsConfigError`. Before, Python opened a second cache session. Closing the client during `install()` no longer leaves the cache attached ([#358](https://github.com/awslabs/elasticache-integration-client/pull/358))
 * Python: A RESP bulk string whose two bytes after the body aren't CRLF now raises `ElastiCacheIntegrationsProtocolError`, as Java and Node.js do. Before, the client returned the body without its last byte and the next reply on the connection failed to decode ([#289](https://github.com/awslabs/elasticache-integration-client/pull/289))
+* Python: `cache_request_timeout`, `connection_timeout`, `cache_policy_timeout`, `iam_token_refresh_delay` and `connection_pool_size` now accept an `int` subclass such as `IntEnum`, as `fallback_duration` already did. `bool` is still rejected ([#386](https://github.com/awslabs/elasticache-integration-client/pull/386))
 
 ## 1.0.0 (2026-11-17)
 
