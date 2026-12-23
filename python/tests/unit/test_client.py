@@ -567,6 +567,50 @@ def test_client_configuration_rejects_an_int_enum_fallback_duration_above_the_li
         ElastiCacheIntegrationsClientConfiguration(fallback_duration=_Fallback.TOO_LONG)
 
 
+class _Setting(enum.IntEnum):
+    TIMEOUT_MS = 2000
+    POLICY_SECONDS = 600
+    REFRESH_SECONDS = 300
+    POOL_SIZE = 3
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("cache_request_timeout", _Setting.TIMEOUT_MS),
+        ("connection_timeout", _Setting.TIMEOUT_MS),
+        ("cache_policy_timeout", _Setting.POLICY_SECONDS),
+        ("iam_token_refresh_delay", _Setting.REFRESH_SECONDS),
+        ("connection_pool_size", _Setting.POOL_SIZE),
+    ],
+)
+def test_client_configuration_accepts_an_int_enum(field, value):
+    assert getattr(ElastiCacheIntegrationsClientConfiguration(**{field: value}), field) is value
+
+
+def test_client_passes_int_enum_settings_to_the_session(monkeypatch):
+    """An IntEnum accepted by the configuration is also accepted by the internal policies."""
+    _patch_common(monkeypatch)
+    built: dict = {}
+    monkeypatch.setattr(
+        client_mod, "ElastiCacheIntegrationsSession", lambda *a, **k: built.update(k) or MagicMock()
+    )
+    monkeypatch.setattr(hooks, "ElastiCacheIntegrationsHandle", lambda *a, **k: MagicMock())
+
+    _call(
+        _sdk_client(),
+        client_configuration=ElastiCacheIntegrationsClientConfiguration(
+            connection_timeout=_Setting.TIMEOUT_MS,
+            cache_policy_timeout=_Setting.POLICY_SECONDS,
+            fallback_duration=_Fallback.UNLIMITED,
+        ),
+    )
+
+    assert built["policy"].connection_timeout_ms == 2000
+    assert built["policy"].fallback_duration == -1
+    assert built["config_policy"].staleness_duration == 600
+
+
 def test_client_passes_the_fallback_duration_to_the_session(monkeypatch):
     _, _ = _patch_common(monkeypatch)
     built: dict = {}

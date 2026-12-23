@@ -47,7 +47,11 @@ class ReconnectPolicy:
             raise ElastiCacheIntegrationsConfigError(
                 "fallback_duration must be a whole number of seconds or None"
             )
-        if type(self.connection_timeout_ms) is not int or self.connection_timeout_ms <= 0:
+        if (
+            isinstance(self.connection_timeout_ms, bool)
+            or not isinstance(self.connection_timeout_ms, int)
+            or self.connection_timeout_ms <= 0
+        ):
             raise ElastiCacheIntegrationsConfigError(
                 "connection_timeout_ms must be a positive whole number of milliseconds"
             )

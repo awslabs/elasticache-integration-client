@@ -101,7 +101,11 @@ class ElastiCacheIntegrationsClientConfiguration:
     def __post_init__(self) -> None:
         for name in ("cache_request_timeout", "connection_timeout"):
             value = getattr(self, name)
-            if type(value) is not int or not 0 < value <= MAX_TIMEOUT_MS:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or not 0 < value <= MAX_TIMEOUT_MS
+            ):
                 raise ElastiCacheIntegrationsConfigError(
                     f"{name} must be a positive whole number of milliseconds, "
                     f"at most {MAX_TIMEOUT_MS}"
@@ -122,7 +126,8 @@ class ElastiCacheIntegrationsClientConfiguration:
                 "cache_policy_overrides must be a dict or None"
             )
         if (
-            type(self.cache_policy_timeout) is not int
+            isinstance(self.cache_policy_timeout, bool)
+            or not isinstance(self.cache_policy_timeout, int)
             or not 0 < self.cache_policy_timeout <= MAX_DURATION_SECONDS
         ):
             raise ElastiCacheIntegrationsConfigError(
@@ -130,14 +135,19 @@ class ElastiCacheIntegrationsClientConfiguration:
                 f"{MAX_DURATION_SECONDS}"
             )
         if self.iam_token_refresh_delay is not None and (
-            type(self.iam_token_refresh_delay) is not int
+            isinstance(self.iam_token_refresh_delay, bool)
+            or not isinstance(self.iam_token_refresh_delay, int)
             or not 0 < self.iam_token_refresh_delay < MAX_IAM_TOKEN_REFRESH_DELAY
         ):
             raise ElastiCacheIntegrationsConfigError(
                 "iam_token_refresh_delay must be a whole number of seconds greater than 0 and less "
                 f"than {MAX_IAM_TOKEN_REFRESH_DELAY}, or None to use the toolkit default"
             )
-        if type(self.connection_pool_size) is not int or self.connection_pool_size < 1:
+        if (
+            isinstance(self.connection_pool_size, bool)
+            or not isinstance(self.connection_pool_size, int)
+            or self.connection_pool_size < 1
+        ):
             raise ElastiCacheIntegrationsConfigError(
                 "connection_pool_size must be a whole number of at least 1"
             )

@@ -24,7 +24,11 @@ class ConfigPolicy:
     staleness_duration: int = DEFAULT_STALENESS_DURATION
 
     def __post_init__(self) -> None:
-        if type(self.staleness_duration) is not int or self.staleness_duration <= 0:
+        if (
+            isinstance(self.staleness_duration, bool)
+            or not isinstance(self.staleness_duration, int)
+            or self.staleness_duration <= 0
+        ):
             raise ElastiCacheIntegrationsConfigError(
                 "staleness_duration must be a positive whole number of seconds"
             )
