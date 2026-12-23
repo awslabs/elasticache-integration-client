@@ -554,6 +554,8 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(nameof(CacheEventSource.RefreshConfigUnevaluable), diagnostic.EventName);
         Assert.Equal(EventLevel.Error, diagnostic.Level);
         Assert.Empty(diagnostic.Payload!);
+        Assert.Equal("Config refresh failed: the config has a predicate this client cannot evaluate. " +
+            "Keeping the last good config until the staleness window drops the connection", CacheEventListener.Rendered(diagnostic));
 
         // Seeing the second refresh means the runtime finished processing the invalid reply.
         Assert.Equal(["aws.config"], await server.ReadCommandAsync());
@@ -586,8 +588,182 @@ public sealed class DynamoDbRoutingTests
         Assert.Equal(nameof(CacheEventSource.ReconnectConfigUnevaluable), diagnostic.EventName);
         Assert.Equal(EventLevel.Error, diagnostic.Level);
         Assert.Empty(diagnostic.Payload!);
+        Assert.Equal("Configuring a connection failed: the config has a predicate this client cannot evaluate. " +
+            "The connection is closed and retried", CacheEventListener.Rendered(diagnostic));
         await ReadConfigRequestAsync(server);
         await server.SendAsync(MockCache.Bulk(AllowAll));
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ServesOnlyRequestsSignedWithTheCacheCredentials(bool attachToAnotherConfig)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var listener = new CacheEventListener(5);
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = 0 };
+        await using var client = await OpenAsync(server, root, origin, AllowAll, config: config);
+        var sharedConfig = config;
+        if (attachToAnotherConfig)
+        {
+            sharedConfig = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = 0 };
+            client.Handle.Attach(sharedConfig);
+        }
+
+        // The installed integration outlives the client it was created for.
+        using (var other = new AmazonDynamoDBClient(
+            new SessionAWSCredentials("other-access-key", "other-secret-key", "other-session-token"), sharedConfig))
+        {
+            Assert.Equal("origin", (await other.GetItemAsync(Get("Cached"), cancellationToken)).Item["Artist"].S);
+        }
+
+        Assert.Equal(1, origin.Calls);
+        Assert.True(origin.Signed);
+        var diagnostic = await listener.Events.Reader.ReadAsync(cancellationToken);
+        Assert.Equal(nameof(CacheEventSource.RequestSignedWithOtherCredentials), diagnostic.EventName);
+        Assert.Equal(EventLevel.Warning, diagnostic.Level);
+        Assert.Empty(diagnostic.Payload!);
+
+        using var same = new AmazonDynamoDBClient(CacheCredentials(), sharedConfig);
+        var cached = same.GetItemAsync(Get("Cached"), cancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Served(CachedItem));
+        Assert.Equal("cache", (await cached).Item["Artist"].S);
+        Assert.Equal(1, origin.Calls);
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendsARequestToDynamoDBWhenTheCacheCredentialsCannotBeRead(bool canceled)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var credentials = new FailingCredentials(() => canceled
+            ? new TaskCanceledException("The credentials endpoint timed out.")
+            : new InvalidOperationException("The credentials endpoint failed."));
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = 0 };
+        await using var client = await OpenAsync(server, root, origin, AllowAll, config: config, credentials: credentials);
+        credentials.Fail();
+
+        // This client signs with its own copy of the cache's keys, so only the cache's read fails.
+        using var signer = new AmazonDynamoDBClient(CacheCredentials(), config);
+        Assert.Equal("origin", (await signer.GetItemAsync(Get("Cached"), cancellationToken)).Item["Artist"].S);
+        Assert.Equal(1, origin.Calls);
+        Assert.True(origin.Signed);
+    }
+
+    [Theory]
+    [InlineData("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261218/us-east-1/dynamodb/aws4_request, SignedHeaders=host, Signature=0", "AKIDEXAMPLE")]
+    [InlineData("AWS4-HMAC-SHA256 Credential=/20261218/us-east-1/dynamodb/aws4_request, Signature=0", null)]
+    [InlineData("test-signature", null)]
+    [InlineData(null, null)]
+    public void ReadsTheAccessKeyThatSignedARequest(string? authorization, string? expected)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://dynamodb.us-east-1.amazonaws.com/");
+        if (authorization is not null)
+        {
+            request.Headers.TryAddWithoutValidation("authorization", authorization);
+        }
+
+        Assert.Equal(expected, DynamoDbCacheInterceptor.SigningAccessKey(request));
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task RejectsACacheRegionThatDiffersFromTheClientRegion()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USWest2 };
+        var error = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(() =>
+            ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+                CacheCredentials(), config, CacheOptions(server, root), origin, TestContext.Current.CancellationToken));
+        Assert.Equal(
+            "ElastiCacheIntegrationsClientOptions.Region is us-east-1, but the DynamoDB client uses us-west-2. "
+            + "Set both to the Region of the cache and the table.",
+            error.Message);
+        Assert.Null(config.HttpClientFactory);
+        Assert.False(server.HasPendingConnection);
+    }
+
+    [Fact(Timeout = 15000)]
+    public async Task AcceptsAServiceUrlWithoutARegionEndpoint()
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var config = new AmazonDynamoDBConfig
+        {
+            ServiceURL = "https://dynamodb.us-east-1.amazonaws.com",
+            AuthenticationRegion = "us-east-1",
+            MaxErrorRetry = 0,
+        };
+        await using var client = await OpenAsync(server, root, origin, AllowAll, config: config);
+        Assert.Null(config.RegionEndpoint);
+
+        var cached = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Served(CachedItem));
+        Assert.Equal("cache", (await cached).Item["Artist"].S);
+        Assert.Equal(0, origin.Calls);
+    }
+
+    [Theory(Timeout = 15000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneInstallationStartsPerConfigAndFailedStartupAllowsRetry(bool failStartup)
+    {
+        using var root = TestCertificate.Create();
+        await using var server = new MockCache(root);
+        using var origin = new Origin();
+        var config = new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1 };
+        var options = CacheOptions(server, root);
+        var credentials = CacheCredentials();
+        Task<ElastiCacheIntegrationsDynamoDBClient> StartAsync() =>
+            ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
+                credentials, config, options, origin, TestContext.Current.CancellationToken);
+
+        var startup = StartAsync();
+        await ReadConfigRequestAsync(server);
+
+        Assert.Null(config.HttpClientFactory);
+        var duplicate = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(StartAsync);
+        Assert.Equal(
+            "This AWS SDK client configuration already has ElastiCache Integrations installed; install once per configuration.",
+            duplicate.Message);
+        Assert.False(server.HasPendingConnection);
+
+        await using var otherServer = new MockCache(root);
+        await using var otherClient = await OpenAsync(otherServer, root, origin, AllowAll);
+        Assert.Throws<ElastiCacheIntegrationsConfigurationException>(() => otherClient.Handle.Attach(config));
+        Assert.Null(config.HttpClientFactory);
+
+        if (failStartup)
+        {
+            await server.SendAsync(MockCache.Bulk("""{"refresh_interval":60,"predicates":[{"expr":"undeclared"}]}"""));
+            await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigUnevaluableException>(() => startup);
+            Assert.Null(config.HttpClientFactory);
+            startup = StartAsync();
+            await ReadConfigRequestAsync(server);
+        }
+
+        await server.SendAsync(MockCache.Bulk(AllowAll));
+        await using var client = await startup;
+        var installed = await Assert.ThrowsAsync<ElastiCacheIntegrationsConfigurationException>(StartAsync);
+        Assert.Contains("already has an HttpClientFactory", installed.Message);
+        Assert.False(server.HasPendingConnection);
+
+        var request = client.GetItemAsync(Get("Cached"), TestContext.Current.CancellationToken);
+        Assert.Equal("aws.request", (await server.ReadCommandAsync())[0]);
+        await server.SendAsync(MockCache.Served(CachedItem));
+        Assert.Equal("cache", (await request).Item["Artist"].S);
+        Assert.Equal(0, origin.Calls);
     }
 
     private static Task<AmazonWebServiceResponse> CallAsync(AmazonDynamoDBClient client, bool write, CancellationToken cancellationToken) =>
@@ -608,25 +784,44 @@ public sealed class DynamoDbRoutingTests
     private static async Task<ElastiCacheIntegrationsDynamoDBClient> OpenAsync(
         MockCache server, X509Certificate2 root, Origin origin, string resolvedConfig,
         ElastiCacheIntegrationsReconnectPolicy? reconnect = null, int retries = 0, int requestTimeoutMs = 5000,
-        int maxPending = 100)
+        int maxPending = 100, AmazonDynamoDBConfig? config = null, AWSCredentials? credentials = null)
     {
         var startup = ElastiCacheIntegrationsClient.CreateDynamoDBClientAsync(
-            new SessionAWSCredentials("test-access-key", "test-secret-key", "test-session-token"),
-            new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = retries, RetryMode = RequestRetryMode.Standard },
-            new ElastiCacheIntegrationsClientOptions
-            {
-                Endpoint = server.Endpoint,
-                CacheName = "test-cache",
-                Region = "us-east-1",
-                CaCertificates = new X509Certificate2Collection(root),
-                Reconnect = reconnect ?? new(),
-                CacheRequestTimeoutMs = requestTimeoutMs,
-                MaxPending = maxPending,
-            }, origin, TestContext.Current.CancellationToken);
+            credentials ?? CacheCredentials(),
+            config ?? new AmazonDynamoDBConfig { RegionEndpoint = RegionEndpoint.USEast1, MaxErrorRetry = retries, RetryMode = RequestRetryMode.Standard },
+            CacheOptions(server, root, reconnect, requestTimeoutMs, maxPending), origin, TestContext.Current.CancellationToken);
         await ReadConfigRequestAsync(server);
         await server.SendAsync(MockCache.Bulk(resolvedConfig));
         return await startup;
     }
+
+    private static SessionAWSCredentials CacheCredentials() => new("test-access-key", "test-secret-key", "test-session-token");
+
+    /// <summary>The cache credentials until <see cref="Fail"/>, which makes every later read throw.</summary>
+    private sealed class FailingCredentials(Func<Exception> failure) : AWSCredentials
+    {
+        private volatile bool _failing;
+
+        public void Fail() => _failing = true;
+
+        public override ImmutableCredentials GetCredentials() =>
+            _failing ? throw failure() : CacheCredentials().GetCredentials();
+
+        public override Task<ImmutableCredentials> GetCredentialsAsync() =>
+            _failing ? Task.FromException<ImmutableCredentials>(failure()) : CacheCredentials().GetCredentialsAsync();
+    }
+
+    private static ElastiCacheIntegrationsClientOptions CacheOptions(MockCache server, X509Certificate2 root,
+        ElastiCacheIntegrationsReconnectPolicy? reconnect = null, int requestTimeoutMs = 5000, int maxPending = 100) => new()
+        {
+            Endpoint = server.Endpoint,
+            CacheName = "test-cache",
+            Region = "us-east-1",
+            CaCertificates = new X509Certificate2Collection(root),
+            Reconnect = reconnect ?? new(),
+            CacheRequestTimeoutMs = requestTimeoutMs,
+            MaxPending = maxPending,
+        };
 
     private static async Task ReadConfigRequestAsync(MockCache server)
     {

@@ -692,6 +692,69 @@ describe("ElastiCacheIntegrationsSession", () => {
     await session.close();
   });
 
+  it("preserves refresh schedules and re-AUTH backoff across a reconnect", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const rejection = new ElastiCacheIntegrationsAuthError("IAM AUTH rejected");
+    const initial = controlledConnector({
+      config: async () => Buffer.from('{"refresh_interval":1}'),
+    });
+    const reconnect = Promise.withResolvers<void>();
+    const replacement = controlledConnector({ connect: () => reconnect.promise });
+    vi.mocked(replacement.connector.execute)
+      .mockResolvedValueOnce(Buffer.from('{"refresh_interval":2}'))
+      .mockResolvedValue(null);
+    vi.mocked(initial.connector.reauthenticate).mockRejectedValueOnce(rejection);
+    vi.mocked(replacement.connector.reauthenticate).mockRejectedValueOnce(rejection);
+    const factory = vi
+      .fn<() => ElastiCacheIntegrationsConnector>()
+      .mockReturnValueOnce(initial.connector)
+      .mockReturnValue(replacement.connector);
+    const session = new ElastiCacheIntegrationsSession(
+      factory,
+      {},
+      { jitter: 0, authRefreshIntervalMs: 2_500, baseDelayMs: 1_000, maxDelayMs: 2_000 },
+    );
+
+    try {
+      await session.open();
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(initial.connector.reauthenticate).toHaveBeenCalledOnce();
+      expect(initial.connector.execute).toHaveBeenCalledTimes(3); // Bring-up and two refreshes.
+      initial.fail();
+
+      // The 3s config tick passes while the replacement is still connecting.
+      await vi.advanceTimersByTimeAsync(700);
+      expect(initial.connector.execute).toHaveBeenCalledTimes(3);
+      expect(replacement.connector.execute).not.toHaveBeenCalled();
+      reconnect.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.connectionState).toBe("alive");
+      expect(replacement.connector.execute).toHaveBeenCalledOnce(); // Bring-up only.
+
+      // The first AUTH retry stays due at 3.5s and the second failure doubles its delay.
+      await vi.advanceTimersByTimeAsync(300);
+      expect(replacement.connector.reauthenticate).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(replacement.connector.execute).toHaveBeenCalledTimes(2); // Pending 4s tick.
+      expect(replacement.connector.execute).toHaveBeenLastCalledWith("aws.config");
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(replacement.connector.reauthenticate).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replacement.connector.reauthenticate).toHaveBeenCalledTimes(2);
+
+      // The delay after the 4s config tick uses the replacement's 2s interval.
+      await vi.advanceTimersByTimeAsync(499);
+      expect(replacement.connector.execute).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replacement.connector.execute).toHaveBeenCalledTimes(3);
+    } finally {
+      session.destroy();
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("reconnects when a refresh timeout makes the connector unusable", async () => {
     const initial = controlledConnector();
     const replacement = controlledConnector();
@@ -716,11 +779,12 @@ describe("ElastiCacheIntegrationsSession", () => {
     await waitForState(session, "alive");
 
     expect(session.isOpen).toBe(true);
-    expect(stop).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
     expect(initial.connector.close).toHaveBeenCalledOnce();
     expect(replacement.connector.handshake).toHaveBeenCalledOnce();
     expect(factory).toHaveBeenCalledTimes(2);
     await session.close();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("reconnects when a refresh receives a malformed RESP frame", async () => {

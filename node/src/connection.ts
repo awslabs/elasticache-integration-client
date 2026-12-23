@@ -75,30 +75,35 @@ export class SocketReader {
 
   /** Accumulate chunks until `decodeResp` can return one frame, retaining trailing bytes. */
   async readFrame(): Promise<RespValue> {
+    // How many bytes the frame needs once its end is known. Decoding sooner would fail again.
+    let neededEnd = 0;
     while (true) {
-      try {
-        const [value, consumed] = decodeResp(this.storage.subarray(this.start, this.end));
-        if (consumed > this.maxResponseSize) {
-          throw new ElastiCacheIntegrationsProtocolError(
-            `maximum response size of ${this.maxResponseSize} bytes exceeded`,
-          );
+      if (this.end - this.start >= neededEnd) {
+        try {
+          const [value, consumed] = decodeResp(this.storage.subarray(this.start, this.end));
+          if (consumed > this.maxResponseSize) {
+            throw new ElastiCacheIntegrationsProtocolError(
+              `maximum response size of ${this.maxResponseSize} bytes exceeded`,
+            );
+          }
+          this.start += consumed;
+          if (this.start === this.end) {
+            // Nothing left to keep, so drop storage rather than hold it while idle.
+            this.storage = Buffer.alloc(0);
+            this.start = 0;
+            this.end = 0;
+            this.storageShared = false;
+          } else {
+            this.storageShared = true;
+          }
+          return value;
+        } catch (error) {
+          if (!(error instanceof IncompleteFrame)) throw error;
+          neededEnd = error.neededEnd;
         }
-        this.start += consumed;
-        if (this.start === this.end) {
-          // Nothing left to keep, so drop storage rather than hold it while idle.
-          this.storage = Buffer.alloc(0);
-          this.start = 0;
-          this.end = 0;
-          this.storageShared = false;
-        } else {
-          this.storageShared = true;
-        }
-        return value;
-      } catch (error) {
-        if (!(error instanceof IncompleteFrame)) throw error;
-        this.ensureWithinLimit();
       }
 
+      this.ensureWithinLimit();
       this.append(await this.readChunk());
     }
   }

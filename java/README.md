@@ -87,6 +87,8 @@ The only change to your application is building the client through `install(...)
 
 `install` connects to the cache before it returns. If it cannot connect or [authenticate](#authentication), it throws instead of returning a client that never caches.
 
+Each call to `install` or `installAsync` builds a new SDK client with its own cache session. You can reuse the SDK builder after the call returns or throws. Use separate builders for concurrent installations because AWS SDK builders are mutable and single-threaded.
+
 ## How it works
 
 - **You choose what is cached.** Requests for the tables and operations you choose go through the cache; everything else goes to DynamoDB as it would without ElastiCache Integrations. See [Request routing](#request-routing).
@@ -242,6 +244,8 @@ The client confirms its cache policy with the cache periodically. If those confi
 ## Reconnection and fallback
 
 **When the connection is lost.** The client starts reconnecting at once, in the background, even if the application is idle. Each attempt opens a new TLS connection, signs in with the current [IAM token](#authentication) and gets the current [cache policy](#request-routing). Attempts back off and continue until one succeeds or the client is closed.
+
+The periodic cache policy and authentication schedules continue across reconnects and skip work while there is no live connection. If the cache supplies a different policy refresh interval during reconnect, it applies to delays scheduled after the current wait.
 
 **Requests during an outage.** A request the cache would serve first waits for the connection to come back, up to [`connectionTimeoutMs`](#configuration). This wait is per outage, not per request: a request that arrives later in the same outage waits only for what is left of it. If the connection comes back in time, the request is served from the cache.
 

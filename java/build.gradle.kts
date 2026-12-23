@@ -57,9 +57,9 @@ sourceSets {
 }
 
 dependencies {
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
-    implementation("dev.cel:compiler:0.15.0")
-    implementation("dev.cel:runtime:0.15.0")
+    implementation("com.fasterxml.jackson.core:jackson-databind:2.23.1")
+    implementation("dev.cel:compiler:0.16.0")
+    implementation("dev.cel:runtime:0.16.0")
     // IamAuthTokenProvider.newTokenManager() returns a toolkit type, so consumers compile against it.
     api("software.amazon.elasticache:developer-toolkit-elasticache:1.0.0")
 
@@ -77,7 +77,7 @@ dependencies {
     implementation("software.amazon.awssdk:apache-client")
     implementation("software.amazon.awssdk:netty-nio-client")
 
-    errorprone("com.google.errorprone:error_prone_core:2.53.0")
+    errorprone("com.google.errorprone:error_prone_core:2.54.0")
 
     // Optional: for testing with real SDK clients
     testImplementation("software.amazon.awssdk:dynamodb")
@@ -209,6 +209,20 @@ tasks.jar {
     }
 }
 
+// With -PreleasePublishing, sourcesJar is registered in afterEvaluate, so tasks.named would fail here.
+tasks.withType<Jar>().configureEach {
+    if (name == "sourcesJar") {
+        from("../LICENSE") {
+            into("META-INF")
+            rename { "LICENSE" }
+        }
+        from("../NOTICE") {
+            into("META-INF")
+            rename { "NOTICE" }
+        }
+    }
+}
+
 tasks.withType<AbstractArchiveTask>().configureEach {
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -335,7 +349,11 @@ val verifyJars = tasks.register("verifyJars") {
                 "META-INF/NOTICE"
             ),
             tasks.named<AbstractArchiveTask>(sourcesJarTaskName).get().archiveFile.get().asFile to
-                listOf("software/amazon/elasticache/integrations/session/ElastiCacheIntegrationsClient.java"),
+                listOf(
+                    "software/amazon/elasticache/integrations/session/ElastiCacheIntegrationsClient.java",
+                    "META-INF/LICENSE",
+                    "META-INF/NOTICE"
+                ),
             tasks.named<AbstractArchiveTask>(javadocJarTaskName).get().archiveFile.get().asFile to
                 listOf("index.html")
         )

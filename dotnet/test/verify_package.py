@@ -34,7 +34,7 @@ def pack(build_dir):
 
 def inspect_package(package):
     payload_paths = {
-        ASSEMBLY, NUSPEC, "LICENSE", "README.md",
+        ASSEMBLY, NUSPEC, "LICENSE", "NOTICE", "README.md",
         "lib/net8.0/AWS.DeveloperToolkit.ElastiCache.dll",
         "licenses/developer-toolkit-elasticache/LICENSE",
         "licenses/developer-toolkit-elasticache/NOTICE",

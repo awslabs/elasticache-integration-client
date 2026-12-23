@@ -11,6 +11,7 @@ connector double.
 
 from __future__ import annotations
 
+import enum
 import socket
 import threading
 import time
@@ -621,11 +622,20 @@ def test_policy_rejects_incoherent_settings():
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         ReconnectPolicy(connection_timeout_ms=0)
     with pytest.raises(ElastiCacheIntegrationsConfigError):
+        ReconnectPolicy(connection_timeout_ms=True)
+    with pytest.raises(ElastiCacheIntegrationsConfigError):
         ReconnectPolicy(fallback_duration="60")
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         ReconnectPolicy(fallback_duration=True)
     with pytest.raises(ElastiCacheIntegrationsConfigError):
         ReconnectPolicy(fallback_duration=0.5)
+
+
+def test_policy_accepts_an_int_enum_connection_timeout():
+    class Timeout(enum.IntEnum):
+        TWO_SECONDS = 2000
+
+    assert ReconnectPolicy(connection_timeout_ms=Timeout.TWO_SECONDS).connection_timeout_ms == 2000
 
 
 def test_a_misconfigured_policy_is_catchable_either_way():

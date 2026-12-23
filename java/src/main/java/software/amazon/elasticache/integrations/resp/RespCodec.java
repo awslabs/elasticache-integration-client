@@ -236,7 +236,7 @@ public final class RespCodec {
         long dataEndLong = (long) dataStart + length;
         // Need data + CRLF
         if (dataEndLong + 2 > end) {
-            throw new IncompleteFrame("Incomplete bulk string data");
+            throw new IncompleteFrame("Incomplete bulk string data", dataEndLong + 2);
         }
         int dataEnd = (int) dataEndLong;
         if (data[dataEnd] != '\r' || data[dataEnd + 1] != '\n') {
