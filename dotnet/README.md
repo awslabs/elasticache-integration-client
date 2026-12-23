@@ -266,6 +266,8 @@ Run from this directory. The preview builds the ElastiCache developer toolkit fr
 
 The client build uses the checked-in `Amazon.ElastiCache.Integrations.snk` for its strong-name identity. Keep this key across releases to preserve the public key token. The bundled Toolkit uses its own strong-name key.
 
+The client and test `.snk` files contain key pairs and are intentionally checked in so anyone can reproduce the signed builds. `InternalsVisibleTo` records the test assembly's public key in the client metadata. The smoke test pins the client's public key token, a public assembly identifier, to catch accidental key rotation. Strong names provide assembly identity. Publisher authentication requires a separate signing credential.
+
 ```sh
 git submodule update --init -- vendor/developer-toolkit-elasticache
 dotnet restore --locked-mode
