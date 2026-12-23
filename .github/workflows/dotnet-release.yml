@@ -122,6 +122,9 @@ jobs:
             echo "NuGet trusted publishing login succeeded."
           fi
 
+  # If NuGet.org accepts the upload but the publish job fails, a retry can return HTTP 409 and skip verification.
+  # Once the version is indexed, check out the original release commit and run
+  # python3 test/verify_package.py --published <version> from dotnet/.
   verify:
     name: Smoke test the published package
     needs: publish

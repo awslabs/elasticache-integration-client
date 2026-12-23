@@ -288,13 +288,3 @@ dotnet run -c Release --project test/Amazon.ElastiCache.Integrations.LiveTests
 `Clients` opens the cached client once per run. Its origin handler fails any GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or BatchWriteItem that goes to DynamoDB directly instead of through the cache. `Items.DeleteFromOriginAsync` waits until DynamoDB stops returning the item, so a later read of it is a cache hit. The run fails when a required variable is missing. `dotnet test` does not run these tests, and `dotnet build` compiles them. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the .NET CI workflow compiles them but never runs them.
 
 NuGet audits the locked direct and transitive dependencies during restore. When changing dependency versions, run `dotnet restore` and commit the updated lockfiles. The package check runs SDK package validation, compares the packaged payload and portable PDB across two clean builds, and restores and exercises the package from a standalone consumer.
-
-## Publishing to NuGet.org
-
-The [release workflow](../.github/workflows/dotnet-release.yml) is dispatched manually from `main`. Before dispatching, update the package version in the [project file](src/Amazon.ElastiCache.Integrations/Amazon.ElastiCache.Integrations.csproj) and record the .NET changes in the [repository changelog](../CHANGELOG.md). The requested version must match the version in the packed NuGet metadata.
-
-- `validate` runs the package checks, .NET CI and alignment tests and saves the validated package as a workflow artifact. This is the default.
-- `verify-login` also checks that the NuGet.org trusted publishing policy accepts the workflow's GitHub OIDC token. It uploads no package to NuGet.org.
-- `publish` pushes the validated artifact and then installs and exercises the exact version from NuGet.org in a clean consumer. If the upload succeeds and the smoke job fails, rerun the failed smoke job to allow more time for indexing.
-
-If NuGet.org accepts the upload but the publish step fails, retrying the upload can return HTTP 409 and skip the workflow's smoke test. Check out the commit from the original release run. Once the version appears on NuGet.org, run `python3 test/verify_package.py --published <version>` from that commit's `dotnet/` directory to verify the published package.
