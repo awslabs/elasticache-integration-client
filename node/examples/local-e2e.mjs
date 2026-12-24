@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+/* global AbortSignal */
+
 // Show ElastiCache Integrations serving a DynamoDB read from a live cache.
 //
 // The example writes one item to DynamoDB, reads it through the cache, deletes it from DynamoDB,
@@ -65,6 +67,26 @@ const cached = new DynamoDBClient({ region });
 const key = { id: { S: `elasticache-integrations-example-${randomUUID()}` } };
 const item = { ...key, name: { S: "elasticache-integrations-widget" } };
 
+// Example only: fail a GetItem that fell back to DynamoDB, so a pass proves the cache served read 2.
+// The client itself falls back by design. `install()` calls the handler it wraps only on a fallback.
+cached.config.requestHandler = new Proxy(cached.config.requestHandler, {
+  get(target, property) {
+    if (property === "handle") {
+      return (request, ...rest) => {
+        const name = Object.keys(request.headers).find(
+          (key) => key.toLowerCase() === "x-amz-target",
+        );
+        if (name !== undefined && request.headers[name].endsWith(".GetItem")) {
+          throw new Error("GetItem went to DynamoDB directly instead of through the cache");
+        }
+        return target.handle(request, ...rest);
+      };
+    }
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
+
 try {
   await install({
     client: cached,
@@ -76,20 +98,12 @@ try {
 
   await origin.send(new PutItemCommand({ TableName: table, Item: item }));
   // A normal read right after a write can miss the item, and so can the cache's.
-  const deadline = performance.now() + originSettleTimeoutMs;
-  while (
-    (await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item === undefined
-  ) {
-    if (performance.now() > deadline) {
-      throw new Error(
-        `DynamoDB did not return ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
-      );
-    }
-    await sleep(10);
-  }
+  await waitForOrigin(true);
 
   await timedGet("Read 1, cache miss");
   await origin.send(new DeleteItemCommand({ TableName: table, Key: key }));
+  // Wait until a normal read misses the item, so read 2 returning it is a cache hit.
+  await waitForOrigin(false);
   const found = await timedGet("Read 2, after deleting the item from DynamoDB");
   if (!isDeepStrictEqual(found, item)) {
     throw new Error(`Expected the cache to return the deleted item, got ${JSON.stringify(found)}`);
@@ -102,6 +116,34 @@ try {
   cached.destroy();
   origin.destroy();
   dns.lookup = originalLookup;
+}
+
+// Waits until a normal, eventually consistent DynamoDB read finds the item or misses it.
+// One signal bounds the whole wait. It aborts a slow GetItem, and a read that returns after it
+// fires fails, even when it matches.
+async function waitForOrigin(present) {
+  const abortSignal = AbortSignal.timeout(originSettleTimeoutMs);
+  try {
+    for (;;) {
+      const response = await origin.send(new GetItemCommand({ TableName: table, Key: key }), {
+        abortSignal,
+      });
+      abortSignal.throwIfAborted();
+      if ((response.Item !== undefined) === present) {
+        return;
+      }
+      await sleep(10, undefined, { signal: abortSignal });
+    }
+  } catch (error) {
+    if (!abortSignal.aborted) {
+      throw error;
+    }
+    const state = present ? "return" : "stop returning";
+    throw new Error(
+      `DynamoDB did not ${state} ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
+      { cause: error },
+    );
+  }
 }
 
 async function timedGet(label) {

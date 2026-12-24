@@ -3,6 +3,13 @@
 
 package software.amazon.elasticache.integrations.examples;
 
+import software.amazon.awssdk.core.exception.ApiCallTimeoutException;
+import software.amazon.awssdk.http.ExecutableHttpRequest;
+import software.amazon.awssdk.http.HttpExecuteRequest;
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.SdkHttpRequest;
+import software.amazon.awssdk.http.async.AsyncExecuteRequest;
+import software.amazon.awssdk.http.async.SdkAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -13,10 +20,12 @@ import software.amazon.elasticache.integrations.session.ElastiCacheIntegrationsC
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Configuration and the DynamoDB origin steps shared by the sync and async examples.
@@ -48,6 +57,64 @@ final class E2eSupport implements AutoCloseable {
     }
 
     /**
+     * Wraps the origin HTTP client of a cached client so a GetItem that falls back fails. The
+     * client sends a request through it only when the cache did not serve it, so a GetItem here
+     * means the client sent the read to DynamoDB itself.
+     */
+    static SdkHttpClient refuseDirectReads(SdkHttpClient delegate) {
+        return new SdkHttpClient() {
+            @Override
+            public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
+                requireUncachedOperation(request.httpRequest());
+                return delegate.prepareRequest(request);
+            }
+
+            @Override
+            public String clientName() {
+                return delegate.clientName();
+            }
+
+            @Override
+            public void close() {
+                delegate.close();
+            }
+        };
+    }
+
+    /** Wraps the origin HTTP client of a cached async client as the synchronous overload does. */
+    static SdkAsyncHttpClient refuseDirectReads(SdkAsyncHttpClient delegate) {
+        return new SdkAsyncHttpClient() {
+            @Override
+            public CompletableFuture<Void> execute(AsyncExecuteRequest request) {
+                try {
+                    requireUncachedOperation(request.request());
+                } catch (IllegalStateException e) {
+                    request.responseHandler().onError(e);
+                    return CompletableFuture.failedFuture(e);
+                }
+                return delegate.execute(request);
+            }
+
+            @Override
+            public String clientName() {
+                return delegate.clientName();
+            }
+
+            @Override
+            public void close() {
+                delegate.close();
+            }
+        };
+    }
+
+    private static void requireUncachedOperation(SdkHttpRequest request) {
+        if (request.firstMatchingHeader("X-Amz-Target").orElse("").endsWith(".GetItem")) {
+            throw new IllegalStateException(
+                    "GetItem went to DynamoDB directly instead of through the cache");
+        }
+    }
+
+    /**
      * Fails fast when ELASTICACHE_TUNNEL_HOST is set but {@link TunnelResolverProvider}
      * is not active, for example on a JDK older than 18.
      */
@@ -73,14 +140,7 @@ final class E2eSupport implements AutoCloseable {
     void seed() throws InterruptedException {
         origin.putItem(PutItemRequest.builder().tableName(tableName).item(item).build());
         // A normal read right after a write can miss the item, and so can the cache's.
-        long deadline = System.nanoTime() + ORIGIN_SETTLE_TIMEOUT_MS * 1_000_000L;
-        while (origin.getItem(getRequest()).item().isEmpty()) {
-            if (System.nanoTime() > deadline) {
-                throw new IllegalStateException("DynamoDB did not return " + key.get("id").s()
-                        + " within " + ORIGIN_SETTLE_TIMEOUT_MS + " ms of the write");
-            }
-            Thread.sleep(10);
-        }
+        waitForOrigin(true);
     }
 
     /**
@@ -89,14 +149,45 @@ final class E2eSupport implements AutoCloseable {
      */
     void deleteFromOrigin() throws InterruptedException {
         origin.deleteItem(DeleteItemRequest.builder().tableName(tableName).key(key).build());
+        waitForOrigin(false);
+    }
+
+    /**
+     * Waits until a normal, eventually consistent DynamoDB read finds the item or misses it. Each
+     * read, retries included, is bounded by the time left, and a read that returns after the
+     * deadline fails, even when it matches.
+     */
+    private void waitForOrigin(boolean present) throws InterruptedException {
         long deadline = System.nanoTime() + ORIGIN_SETTLE_TIMEOUT_MS * 1_000_000L;
-        while (!origin.getItem(getRequest()).item().isEmpty()) {
+        while (true) {
+            // The SDK rounds apiCallTimeout down to whole ms and treats 0 as no timeout.
+            long remainingMs = (deadline - System.nanoTime()) / 1_000_000L;
+            if (remainingMs < 1) {
+                throw originDidNotSettle(present, null);
+            }
+            GetItemRequest request = getRequest().toBuilder()
+                    .overrideConfiguration(o -> o.apiCallTimeout(Duration.ofMillis(remainingMs)))
+                    .build();
+            boolean found;
+            try {
+                found = !origin.getItem(request).item().isEmpty();
+            } catch (ApiCallTimeoutException e) {
+                throw originDidNotSettle(present, e);
+            }
             if (System.nanoTime() > deadline) {
-                throw new IllegalStateException("DynamoDB did not stop returning " + key.get("id").s()
-                        + " within " + ORIGIN_SETTLE_TIMEOUT_MS + " ms of the write");
+                throw originDidNotSettle(present, null);
+            }
+            if (found == present) {
+                return;
             }
             Thread.sleep(10);
         }
+    }
+
+    private IllegalStateException originDidNotSettle(boolean present, Throwable cause) {
+        String state = present ? "return" : "stop returning";
+        return new IllegalStateException("DynamoDB did not " + state + " " + key.get("id").s()
+                + " within " + ORIGIN_SETTLE_TIMEOUT_MS + " ms of the write", cause);
     }
 
     void requireItem(Map<String, AttributeValue> found) {

@@ -6,10 +6,10 @@
 The tests need AWS credentials, an ElastiCache Serverless cache with DynamoDB caching enabled,
 and a DynamoDB table with a string key named "id". The `settings` fixture reads the variables,
 whose names match .env.example. Every test module in this package sets
-`pytestmark = pytest.mark.live`. The `cached` client fails a GetItem, Query, Scan or
-BatchGetItem that reaches DynamoDB directly instead of through the cache. The tests skip when
-the cache is not configured, except under `-m live`, which fails instead. CI runs them only in
-live-ci.yml.
+`pytestmark = pytest.mark.live`. The `cached` client fails a GetItem, Query, Scan, BatchGetItem,
+PutItem, DeleteItem or BatchWriteItem that reaches DynamoDB directly instead of through the cache.
+The tests skip when the cache is not configured, except under `-m live`, which fails instead. CI
+runs them only in live-ci.yml.
 """
 
 from __future__ import annotations
@@ -28,7 +28,9 @@ import aws_elasticache_integration_client
 ORIGIN_SETTLE_TIMEOUT_MS = 5000
 
 #: Operations the live cache serves. `cached` fails one that reaches DynamoDB directly.
-CACHED_OPERATIONS = frozenset({"GetItem", "Query", "Scan", "BatchGetItem"})
+CACHED_OPERATIONS = frozenset(
+    {"GetItem", "Query", "Scan", "BatchGetItem", "PutItem", "DeleteItem", "BatchWriteItem"}
+)
 
 
 @pytest.fixture(scope="session")
@@ -87,7 +89,7 @@ def cached(settings: SimpleNamespace):
             ca_certs=settings.ca_certs,
         )
         # botocore calls `send` only when no `before-send` handler served the request, so a call
-        # here means the client sent the request to DynamoDB itself. Writes still go through.
+        # here means the client sent the request to DynamoDB itself.
         http_session = client._endpoint.http_session
         send = http_session.send
 
@@ -172,8 +174,18 @@ class Items:
         self._wait_for_origin(item, present=False)
 
     def cleanup(self) -> None:
+        """Delete every item this test made, then report the deletes that failed."""
+        failures = []
         for item_id in self._ids:
-            self.origin.delete_item(TableName=self.table, Key={"id": {"S": item_id}})
+            try:
+                self.origin.delete_item(TableName=self.table, Key={"id": {"S": item_id}})
+            except Exception as error:
+                failures.append(f"{item_id}: {error}")
+        if failures:
+            raise AssertionError(
+                f"could not delete {len(failures)} of {len(self._ids)} items from {self.table}:\n"
+                + "\n".join(failures)
+            )
 
 
 @pytest.fixture

@@ -5,10 +5,10 @@
 //
 // The tests need AWS credentials, an ElastiCache Serverless cache with DynamoDB caching enabled,
 // and a DynamoDB table with a string key named "id". The variable names match .env.example.
-// The `cached` client fails a GetItem, Query, Scan or BatchGetItem that reaches DynamoDB directly
-// instead of through the cache. `npm test` skips the tests when the cache is not configured. `npm run test:live` fails
-// instead, because vitest.live.config.ts provides `liveTestsRequired`. CI runs them only in
-// live-ci.yml.
+// The `cached` client fails a GetItem, Query, Scan, BatchGetItem, PutItem, DeleteItem or
+// BatchWriteItem that reaches DynamoDB directly instead of through the cache. `npm test` skips the
+// tests when the cache is not configured. `npm run test:live` fails instead, because
+// vitest.live.config.ts provides `liveTestsRequired`. CI runs them only in live-ci.yml.
 
 import { randomUUID } from "node:crypto";
 import dns from "node:dns";
@@ -34,7 +34,15 @@ export const ORIGIN_SETTLE_TIMEOUT_MS = 5000;
 const ORIGIN_POLL_INTERVAL_MS = 10;
 
 /** Operations the live cache serves. `cached` fails one that reaches DynamoDB directly. */
-const CACHED_OPERATIONS = new Set(["GetItem", "Query", "Scan", "BatchGetItem"]);
+const CACHED_OPERATIONS = new Set([
+  "GetItem",
+  "Query",
+  "Scan",
+  "BatchGetItem",
+  "PutItem",
+  "DeleteItem",
+  "BatchWriteItem",
+]);
 
 type HttpRequest = { headers: Record<string, string> };
 type RequestHandler = { handle(request: HttpRequest, ...rest: unknown[]): Promise<unknown> };
@@ -42,7 +50,7 @@ type RequestHandler = { handle(request: HttpRequest, ...rest: unknown[]): Promis
 /**
  * Wraps a request handler so a cached operation that falls back fails. `install()` calls the
  * handler it wraps only when the cache did not serve the request, so a call here means the client
- * sent the request to DynamoDB itself. Writes still go through.
+ * sent the request to DynamoDB itself.
  */
 function refuseDirectReads<T extends object>(handler: T): T {
   return new Proxy(handler, {
