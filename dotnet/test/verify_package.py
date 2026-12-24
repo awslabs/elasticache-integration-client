@@ -3,6 +3,7 @@
 
 """Build, inspect and consume the NuGet package using the SDK pinned in global.json."""
 
+import argparse
 import re
 import shutil
 import subprocess
@@ -34,7 +35,7 @@ def pack(build_dir):
 
 def inspect_package(package):
     payload_paths = {
-        ASSEMBLY, NUSPEC, "LICENSE", "README.md",
+        ASSEMBLY, NUSPEC, "LICENSE", "NOTICE", "README.md",
         "lib/net8.0/AWS.DeveloperToolkit.ElastiCache.dll",
         "licenses/developer-toolkit-elasticache/LICENSE",
         "licenses/developer-toolkit-elasticache/NOTICE",
@@ -61,44 +62,68 @@ def inspect_package(package):
     return payload, metadata.findtext("{*}version")
 
 
-def smoke(package, version, directory):
-    # Copy the consumer outside the checkout. Only the local feed can supply the
-    # client package, and an empty packages directory prevents cache hits.
+def smoke(version, directory, local_feed=None):
+    # Use an isolated consumer and an empty packages directory to prevent cache hits.
     shutil.copytree(
         DOTNET_DIR / "test" / "PackageSmoke", directory,
         ignore=shutil.ignore_patterns("bin", "obj"),
     )
     shutil.copyfile(DOTNET_DIR / "global.json", directory / "global.json")
     config = ET.parse(DOTNET_DIR / "nuget.config")
-    sources = config.find("packageSources")
-    ET.SubElement(sources, "add", key="local", value=str(package.parent))
-    mapping = ET.SubElement(config.getroot(), "packageSourceMapping")
-    ET.SubElement(ET.SubElement(mapping, "packageSource", key="local"), "package", pattern=PACKAGE_ID)
-    ET.SubElement(ET.SubElement(mapping, "packageSource", key="nuget.org"), "package", pattern="*")
+    if local_feed is not None:
+        sources = config.find("packageSources")
+        ET.SubElement(sources, "add", key="local", value=str(local_feed))
+        mapping = ET.SubElement(config.getroot(), "packageSourceMapping")
+        ET.SubElement(ET.SubElement(mapping, "packageSource", key="local"), "package", pattern=PACKAGE_ID)
+        ET.SubElement(ET.SubElement(mapping, "packageSource", key="nuget.org"), "package", pattern="*")
     config_file = directory / "NuGet.Config"
     config.write(config_file, encoding="utf-8", xml_declaration=True)
 
     dotnet("add", "package", PACKAGE_ID, "--version", f"[{version}]", "--no-restore", cwd=directory)
-    dotnet("restore", "--configfile", config_file, "--packages", directory / "packages", cwd=directory)
-    dotnet("run", "-c", "Release", "--no-restore", cwd=directory)
+    dotnet(
+        "restore", "-warnaserror", "--configfile", config_file,
+        "--packages", directory / "packages", cwd=directory,
+    )
+    dotnet("build", "-c", "Release", "-warnaserror", "--no-restore", cwd=directory)
+    dotnet("run", "-c", "Release", "--no-build", "--no-restore", cwd=directory)
 
 
-def main():
+def validate(directory, release_version=None, output_dir=None):
+    first_package, first_pdb = pack(directory / "first")
+    first_payload, version = inspect_package(first_package)
+    if release_version is not None and version != release_version:
+        raise SystemExit(f"Requested version {release_version} does not match package version {version}.")
+    second_package, second_pdb = pack(directory / "second")
+    second_payload, _ = inspect_package(second_package)
+    # ZIP timestamps and NuGet-generated container metadata can vary between packs.
+    for path in sorted(first_payload):
+        if first_payload[path] != second_payload[path]:
+            raise SystemExit(f"Package payload differs between builds: {path}")
+    if first_pdb.read_bytes() != second_pdb.read_bytes():
+        raise SystemExit("Portable PDB differs between builds.")
+    smoke(version, directory / "consumer", local_feed=first_package.parent)
+    if output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(first_package, output_dir / first_package.name)
+    print(f"Validated reproducible payload and clean install of {first_package.name}.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", metavar="VERSION", help="validate and export a release candidate")
+    mode.add_argument("--published", metavar="VERSION", help="smoke test an exact version from NuGet.org")
+    parser.add_argument("--output-dir", type=Path, help="directory for the validated release package")
+    args = parser.parse_args(argv)
+    if (args.release is None) != (args.output_dir is None):
+        parser.error("--release and --output-dir must be provided together")
+
     with tempfile.TemporaryDirectory(prefix="dotnet-package-") as temp:
         directory = Path(temp).resolve()
-        first_package, first_pdb = pack(directory / "first")
-        second_package, second_pdb = pack(directory / "second")
-        first_payload, version = inspect_package(first_package)
-        second_payload, _ = inspect_package(second_package)
-        # Compare the package payload and compiler outputs. ZIP timestamps
-        # and NuGet-generated container metadata can vary between packs.
-        for path in sorted(first_payload):
-            if first_payload[path] != second_payload[path]:
-                raise SystemExit(f"Package payload differs between builds: {path}")
-        if first_pdb.read_bytes() != second_pdb.read_bytes():
-            raise SystemExit("Portable PDB differs between builds.")
-        smoke(first_package, version, directory / "consumer")
-        print(f"Validated reproducible payload and clean install of {first_package.name}.")
+        if args.published is not None:
+            smoke(args.published, directory / "consumer")
+        else:
+            validate(directory, args.release, args.output_dir)
 
 
 if __name__ == "__main__":

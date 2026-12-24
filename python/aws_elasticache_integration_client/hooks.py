@@ -36,6 +36,7 @@ import threading
 from collections.abc import Callable
 from io import BytesIO
 
+from aws_elasticache_integration_client.connection_manager import ConnectionManager
 from aws_elasticache_integration_client.exceptions import (
     ElastiCacheIntegrationsConfigError,
     ElastiCacheIntegrationsConnectionError,
@@ -162,6 +163,7 @@ class PendingInstallation:
         self._sdk_client = sdk_client
         self._shutdown_error: ElastiCacheIntegrationsConnectionError | None = None
         self._handle: ElastiCacheIntegrationsHandle | None = None
+        self._opening: set[ConnectionManager] = set()
         with _INSTALL_LOCK:
             if getattr(sdk_client, _HANDLE_ATTRIBUTE, None) is not None:
                 raise ElastiCacheIntegrationsConfigError(
@@ -180,6 +182,17 @@ class PendingInstallation:
         error = self._shutdown_error
         if error is not None and error is not cause:
             raise error from cause
+
+    def track_init_connection(self, manager: ConnectionManager) -> None:
+        """Make each opening connection reachable by close() until startup finishes."""
+        with _INSTALL_LOCK:
+            self._check_open()
+            self._opening.add(manager)
+        try:
+            manager.init_connection()
+        finally:
+            with _INSTALL_LOCK:
+                self._opening.remove(manager)
 
     def attach(self, pool: ElastiCacheIntegrationsSessionPool) -> None:
         with _INSTALL_LOCK:
@@ -207,6 +220,7 @@ class PendingInstallation:
                 self._shutdown_error = ElastiCacheIntegrationsConnectionError(
                     "boto3 client closed during install()"
                 )
+            opening = tuple(self._opening)
         # A caller can fetch the pending close method just before the handoff.
         if handle is not None:
             handle._close()
@@ -214,8 +228,15 @@ class PendingInstallation:
         try:
             self._sdk_close()
         finally:
-            with _INSTALL_LOCK:
-                self._release()
+            try:
+                for manager in opening:
+                    try:
+                        manager.close()
+                    except Exception:
+                        logger.warning("Failed to close an opening cache connection", exc_info=True)
+            finally:
+                with _INSTALL_LOCK:
+                    self._release()
 
 
 class ElastiCacheIntegrationsHandle:

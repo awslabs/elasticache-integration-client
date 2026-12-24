@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -524,23 +525,27 @@ class ElastiCacheIntegrationsAsyncClientTest {
     }
 
     @Test
-    void asyncClientCanBeInstalledAgainAfterClose() throws Exception {
+    void asyncBuilderCanInstallASecondClientWhileTheFirstIsOpen() throws Exception {
         DynamoDbAsyncClientBuilder builder = DynamoDbAsyncClient.builder();
         sdkConfig(builder);
-        cacheBuilder().installAsync(builder).close();
-        assertTrue(
-                builder.overrideConfiguration().executionInterceptors().isEmpty(),
-                "installAsync leaves the application's builder as it was");
-
         cache.setReply(
                 Reply.ok(
                         200,
                         Collections.singletonMap("content-type", "application/x-amz-json-1.0"),
                         "{\"TableNames\":[\"from-cache\"]}"));
-        try (DynamoDbAsyncClient client = cacheBuilder().installAsync(builder)) {
+        try (DynamoDbAsyncClient first = cacheBuilder().installAsync(builder)) {
+            assertTrue(
+                    builder.overrideConfiguration().executionInterceptors().isEmpty(),
+                    "installAsync leaves the application's builder as it was");
+            try (DynamoDbAsyncClient second = cacheBuilder().installAsync(builder)) {
+                assertNotSame(first, second);
+                assertEquals(
+                        Collections.singletonList("from-cache"),
+                        second.listTables().get(5, TimeUnit.SECONDS).tableNames());
+            }
             assertEquals(
                     Collections.singletonList("from-cache"),
-                    client.listTables().get(5, TimeUnit.SECONDS).tableNames());
+                    first.listTables().get(5, TimeUnit.SECONDS).tableNames());
         }
     }
 

@@ -3,6 +3,8 @@
   <PropertyGroup>
     <RootNamespace>Amazon.ElastiCache.Integrations</RootNamespace>
     <AssemblyName>Amazon.ElastiCache.Integrations</AssemblyName>
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>Amazon.ElastiCache.Integrations.snk</AssemblyOriginatorKeyFile>
     <VersionPrefix>0.0.1</VersionPrefix>
     <VersionSuffix>preview</VersionSuffix>
     <Authors>Amazon Web Services</Authors>
@@ -19,7 +21,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Amazon.ElastiCache.Integrations.Tests" />
+    <InternalsVisibleTo Include="Amazon.ElastiCache.Integrations.Tests" PublicKey="0024000004800000140100000602000000240000525341310008000001000100a7fac5f3815bc6c75cfa1cc7e74c0babd36667d14115bbb1e2346ed7c437d46cb8e19fd78762012e28d08c1631b0607f2538ce8aed01a323c97b921c9710131d80de7af3a9aedf4a0b0a210d2078c9d24975871d8daabbd262870ca25e251a66eb7226cc890889d4b501cf373fe77ce45d38c5fa7db373c6d122864eea8b6a6b36a56ab4c75a735b02b71a001af9ca59250ed90477cbfc6165d0c51f8442f5c851e6a8d1c5d0995a99ae78148481a26ca336af7fb57b75ef9c6f6726d6eaf605060cf949f2ff0ca42d5f271426aac8457e83a23b9a0bf2fbb0fa5a88d92b1230fcf9c0269a1f6dd7f9a67934d3cf4fd5f6f72ffaa222efadd73ff9db90dd5cac" />
   </ItemGroup>
 
   <ItemGroup>
@@ -35,7 +37,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="../../README.md;../../LICENSE" Pack="true" PackagePath="/" />
+    <None Include="../../README.md;../../LICENSE;../../../NOTICE" Pack="true" PackagePath="/" />
   </ItemGroup>
 
   <Target Name="IncludeToolkitAssembly" DependsOnTargets="ResolveReferences">
