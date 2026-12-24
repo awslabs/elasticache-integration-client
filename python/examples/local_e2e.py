@@ -18,10 +18,13 @@ import uuid
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 import aws_elasticache_integration_client
 
 ORIGIN_SETTLE_TIMEOUT_MS = 5000
+ORIGIN_REQUEST_TIMEOUT_MS = 1000
 
 
 def main() -> None:
@@ -41,6 +44,17 @@ def main() -> None:
         )
 
     origin = boto3.client("dynamodb", region_name=region)
+    # boto3 has no per-call deadline, so the settle poll uses short timeouts and retries itself.
+    request_timeout_s = ORIGIN_REQUEST_TIMEOUT_MS / 1000
+    poller = boto3.client(
+        "dynamodb",
+        region_name=region,
+        config=Config(
+            connect_timeout=request_timeout_s,
+            read_timeout=request_timeout_s,
+            retries={"total_max_attempts": 1},
+        ),
+    )
     cached = boto3.client("dynamodb", region_name=region)
     aws_elasticache_integration_client.install(
         client=cached,
@@ -68,11 +82,11 @@ def main() -> None:
     try:
         origin.put_item(TableName=table, Item=item)
         # A normal read right after a write can miss the item, and so can the cache's.
-        wait_for_origin(origin, table, key, present=True)
+        wait_for_origin(poller, table, key, present=True)
 
         timed_get(cached, table, key, "Read 1, cache miss")
         origin.delete_item(TableName=table, Key=key)
-        wait_for_origin(origin, table, key, present=False)
+        wait_for_origin(poller, table, key, present=False)
         found = timed_get(cached, table, key, "Read 2, after deleting the item from DynamoDB")
         if found != item:
             raise RuntimeError(f"Expected the cache to return the deleted item, got {found!r}")
@@ -80,19 +94,32 @@ def main() -> None:
     finally:
         origin.delete_item(TableName=table, Key=key)
         cached.close()
+        poller.close()
         origin.close()
 
 
 def wait_for_origin(client, table: str, key: dict, *, present: bool) -> None:
-    """Wait until a normal, eventually consistent DynamoDB read finds the item or misses it."""
+    """Wait until a normal, eventually consistent DynamoDB read finds the item or misses it.
+
+    A failed read is tried again until the deadline. A read that returns after the deadline fails,
+    even when it matches. The last read can run past the deadline by the client's timeouts.
+    """
     deadline = time.monotonic() + ORIGIN_SETTLE_TIMEOUT_MS / 1000
-    while ("Item" in client.get_item(TableName=table, Key=key)) != present:
+    found: bool | None
+    last_error: Exception | None = None
+    while True:
+        try:
+            found = "Item" in client.get_item(TableName=table, Key=key)
+        except (BotoCoreError, ClientError) as error:
+            found, last_error = None, error
         if time.monotonic() > deadline:
             state = "return" if present else "stop returning"
             raise RuntimeError(
                 f"DynamoDB did not {state} {key['id']['S']} within "
                 f"{ORIGIN_SETTLE_TIMEOUT_MS} ms of the write"
-            )
+            ) from last_error
+        if found == present:
+            return
         time.sleep(0.01)
 
 

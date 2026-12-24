@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+/* global AbortSignal */
+
 // Show ElastiCache Integrations serving a DynamoDB read from a live cache.
 //
 // The example writes one item to DynamoDB, reads it through the cache, deletes it from DynamoDB,
@@ -117,19 +119,30 @@ try {
 }
 
 // Waits until a normal, eventually consistent DynamoDB read finds the item or misses it.
+// One signal bounds the whole wait. It aborts a slow GetItem, and a read that returns after it
+// fires fails, even when it matches.
 async function waitForOrigin(present) {
-  const deadline = performance.now() + originSettleTimeoutMs;
-  while (
-    ((await origin.send(new GetItemCommand({ TableName: table, Key: key }))).Item !== undefined) !==
-    present
-  ) {
-    if (performance.now() > deadline) {
-      const state = present ? "return" : "stop returning";
-      throw new Error(
-        `DynamoDB did not ${state} ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
-      );
+  const abortSignal = AbortSignal.timeout(originSettleTimeoutMs);
+  try {
+    for (;;) {
+      const response = await origin.send(new GetItemCommand({ TableName: table, Key: key }), {
+        abortSignal,
+      });
+      abortSignal.throwIfAborted();
+      if ((response.Item !== undefined) === present) {
+        return;
+      }
+      await sleep(10, undefined, { signal: abortSignal });
     }
-    await sleep(10);
+  } catch (error) {
+    if (!abortSignal.aborted) {
+      throw error;
+    }
+    const state = present ? "return" : "stop returning";
+    throw new Error(
+      `DynamoDB did not ${state} ${key.id.S} within ${originSettleTimeoutMs} ms of the write`,
+      { cause: error },
+    );
   }
 }
 
