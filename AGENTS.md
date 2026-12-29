@@ -32,6 +32,13 @@
   and a change to it takes effect only after it merges. The runner's pre-job
   hook fails every job except `live-ci.yml` on `main` or `release-*`. The `ci`
   aggregate does not need it. All four clients have live tests.
+- `.github/workflows/upgrade-test.yml`: a manual workflow that checks an upgrade
+  between two published versions. It launches a short-lived EC2 instance in the
+  cache's VPC, not the Live CI runner. The instance installs each version from
+  its registry and runs the live tests from the new version's tag against both.
+  The job fails when the new version fails a test. `scripts/upgrade-test/` holds
+  the scripts that run on the instance, one per client. `.github/aws/upgrade-test.yml`
+  is the CloudFormation template for the launch template and the two roles.
 
 ## Source of truth
 
