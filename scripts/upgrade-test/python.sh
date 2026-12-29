@@ -8,8 +8,9 @@
 set -euo pipefail
 
 tag=$1
-client_dir=$2
-results=$3
+# Absolute, because the script changes directory.
+client_dir=$(cd "$2" && pwd)
+results=$(cd "$3" && pwd)
 
 # A tag such as v1.1.0-rc.1 is version 1.1.0rc1 on PyPI.
 version=$(sed -E 's/^v//; s/-rc\.([0-9]+)$/rc\1/' <<< "$tag")
