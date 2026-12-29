@@ -37,7 +37,10 @@ jobs:
   upgrade-test:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: AWS_UPGRADE_TEST
+    environment:
+      name: AWS_UPGRADE_TEST
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
     permissions:
       contents: read
       id-token: write
