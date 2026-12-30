@@ -1,0 +1,173 @@
+name: Upgrade test
+
+# Checks that a user can move from one published version to another without changing code. Run it
+# by hand from the Actions page with the previous and the new version as tags, such as v1.0.0 and
+# v1.1.0-rc.1, after the release workflows have published the new version.
+#
+# The job launches a short-lived EC2 instance in the cache's VPC, because the cache accepts
+# connections only from inside it. The instance installs each version from its registry and runs
+# the live tests from the new version's tag against both. The job fails when the new version fails
+# a test. The summary lists the tests that fail only on the new version.
+#
+# The AWS side comes from .github/aws/upgrade-test.yml. The AWS_UPGRADE_TEST environment sets
+# AWS_REGION, UPGRADE_TEST_ROLE_ARN, ELASTICACHE_CACHE_HOST, ELASTICACHE_CACHE_NAME and
+# ELASTICACHE_TABLE_NAME. Limit its deployment branches to main, because the job runs the scripts of
+# the branch it starts from.
+on:
+  workflow_dispatch:
+    inputs:
+      previous_version:
+        description: Version users upgrade from, as a tag (for example, v1.0.0)
+        required: true
+        type: string
+      new_version:
+        description: Version users upgrade to, as a tag (for example, v1.1.0-rc.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One run at a time, so two runs do not compete for the cache.
+concurrency:
+  group: upgrade-test
+  cancel-in-progress: false
+
+jobs:
+  upgrade-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: AWS_UPGRADE_TEST
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PREVIOUS_VERSION: ${{ inputs.previous_version }}
+      NEW_VERSION: ${{ inputs.new_version }}
+      REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
+      # Clients to test. Each needs a script of the same name in scripts/upgrade-test.
+      CLIENTS: python
+    steps:
+      # The versions reach shell commands below, so accept nothing but a version tag.
+      - name: Check the inputs
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
+          for version in "$PREVIOUS_VERSION" "$NEW_VERSION"; do
+            if ! [[ "$version" =~ $pattern ]]; then
+              echo "::error::Each version must be a tag such as v1.0.0 or v1.1.0-rc.1"
+              exit 1
+            fi
+          done
+          if [ "$PREVIOUS_VERSION" = "$NEW_VERSION" ]; then
+            echo "::error::The previous and the new version must differ"
+            exit 1
+          fi
+
+      - name: Check that both versions are published
+        run: |
+          git ls-remote --exit-code --tags "$REPOSITORY_URL" "refs/tags/$NEW_VERSION" > /dev/null \
+            || { echo "::error::The repository has no tag $NEW_VERSION"; exit 1; }
+          for tag in "$PREVIOUS_VERSION" "$NEW_VERSION"; do
+            # A tag such as v1.1.0-rc.1 is version 1.1.0rc1 on PyPI.
+            pypi_version=$(sed -E 's/^v//; s/-rc\.([0-9]+)$/rc\1/' <<< "$tag")
+            curl -fsS -o /dev/null "https://pypi.org/pypi/aws-elasticache-integration-client/$pypi_version/json" \
+              || { echo "::error::PyPI has no aws-elasticache-integration-client $pypi_version"; exit 1; }
+          done
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.UPGRADE_TEST_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # The instance shuts itself down after a few hours, in case this job is killed before it
+      # terminates the instance.
+      - name: Launch the test instance
+        id: launch
+        run: |
+          instance_id=$(aws ec2 run-instances \
+            --launch-template LaunchTemplateName=eic-upgrade-test \
+            --tag-specifications \
+              "ResourceType=instance,Tags=[{Key=purpose,Value=eic-upgrade-test},{Key=Name,Value=eic-upgrade-test-$GITHUB_RUN_ID}]" \
+              "ResourceType=volume,Tags=[{Key=purpose,Value=eic-upgrade-test}]" \
+            --query 'Instances[0].InstanceId' --output text)
+          echo "instance_id=$instance_id" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the instance to accept commands
+        env:
+          INSTANCE_ID: ${{ steps.launch.outputs.instance_id }}
+        run: |
+          for _ in $(seq 40); do
+            ping=$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+              --query 'InstanceInformationList[0].PingStatus' --output text)
+            if [ "$ping" = Online ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::$INSTANCE_ID did not register with Systems Manager within 400 seconds"
+          exit 1
+
+      - name: Run the tests on the instance
+        env:
+          INSTANCE_ID: ${{ steps.launch.outputs.instance_id }}
+          HARNESS_SHA: ${{ github.sha }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          ELASTICACHE_CACHE_HOST: ${{ vars.ELASTICACHE_CACHE_HOST }}
+          ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
+          ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
+        run: |
+          exports=$(for name in REPOSITORY_URL HARNESS_SHA PREVIOUS_VERSION NEW_VERSION CLIENTS \
+              AWS_REGION ELASTICACHE_CACHE_HOST ELASTICACHE_CACHE_NAME ELASTICACHE_TABLE_NAME; do
+            printf 'export %s=%q\n' "$name" "${!name}"
+          done)
+          # The instance runs this script. Its variables are the exports above. Run Command uses sh
+          # unless the script starts with a bash shebang, and sh on Ubuntu has no pipefail.
+          read -r -d '' script <<'EOF' || true
+          set -euo pipefail
+          export HOME=/root DEBIAN_FRONTEND=noninteractive
+          cloud-init status --wait > /dev/null || true
+          # Run Command returns only the first 24,000 characters of stdout. Keep them for the summary.
+          apt-get update -qq > /dev/null
+          apt-get install -y -qq git python3-venv > /dev/null
+          git clone --quiet "$REPOSITORY_URL" /opt/harness
+          git -C /opt/harness checkout --quiet "$HARNESS_SHA"
+          exec /opt/harness/scripts/upgrade-test/run.sh
+          EOF
+          parameters=$(jq -n --arg commands $'#!/bin/bash\n'"$exports"$'\n'"$script" \
+            '{commands: [$commands], executionTimeout: ["3000"]}')
+
+          command_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Upgrade test $GITHUB_RUN_ID" \
+            --parameters "$parameters" \
+            --query Command.CommandId --output text)
+
+          while :; do
+            status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2> /dev/null || echo Pending)
+            case "$status" in
+              Pending | InProgress | Delayed) sleep 15 ;;
+              *) break ;;
+            esac
+          done
+
+          output() {
+            aws ssm get-command-invocation --command-id "$command_id" --instance-id "$INSTANCE_ID" \
+              --query "$1" --output text
+          }
+          output StandardOutputContent >> "$GITHUB_STEP_SUMMARY"
+          echo "::group::Progress and errors"
+          output StandardErrorContent
+          echo "::endgroup::"
+          echo "The command ended with status $status"
+          [ "$status" = Success ]
+
+      - name: Terminate the test instance
+        if: ${{ always() && steps.launch.outputs.instance_id != '' }}
+        env:
+          INSTANCE_ID: ${{ steps.launch.outputs.instance_id }}
+        run: aws ec2 terminate-instances --instance-ids "$INSTANCE_ID" > /dev/null

@@ -1,0 +1,232 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Resources that upgrade-test.yml needs to run the live tests on a short-lived EC2 instance.
+
+# Deploy this once in the account that holds the live test cache and table. It needs
+# CAPABILITY_NAMED_IAM. It creates:
+#
+# - A launch template for the test instance, in a subnet of the cache's VPC with a security group
+#   that the cache allows on its port.
+# - An instance role that can receive Run Command requests and has the same DynamoDB and cache
+#   permissions as the role that live-ci.yml assumes.
+# - A role for the workflow. Only jobs that use the AWS_UPGRADE_TEST environment can assume it. It
+#   can launch the template, run commands on instances that carry the eic-upgrade-test tag, and
+#   terminate those instances.
+#
+# After the stack is created, set the WorkflowRoleArn output as UPGRADE_TEST_ROLE_ARN in the
+# AWS_UPGRADE_TEST environment. The workflow header lists the other variables.
+
+Parameters:
+  GitHubSubjectPrefix:
+    Type: String
+    Description: >-
+      The repository part of the GitHub OIDC subject claim, exactly as the claim of the
+      live-ci.yml role writes it, up to but not including ":environment:".
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A subnet of the cache's VPC. Its instances need a route to the internet.
+  SecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: A security group that the cache's security group allows on the cache port.
+  CacheName:
+    Type: String
+    Description: The ElastiCache serverless cache that the live tests use.
+  TableName:
+    Type: String
+    Default: ElastiCacheIntegrationsTestTable
+    Description: The DynamoDB table that the live tests use.
+  InstanceType:
+    Type: String
+    Default: m5.large
+    Description: An x86_64 type with at least 8 GiB of memory, for the Java build.
+
+Resources:
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: eic-upgrade-test-instance
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        # What the Systems Manager agent needs for Run Command. AmazonSSMManagedInstanceCore would
+        # also let the packages under test read every parameter in the account.
+        - PolicyName: run-command-agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: "*"
+        - PolicyName: live-tests
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: TestTable
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:BatchGetItem
+                  - dynamodb:BatchWriteItem
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableName}
+              - Sid: MissingTableForOriginErrorTest
+                Effect: Allow
+                Action: dynamodb:GetItem
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/eic-live-*
+              - Sid: CacheConnect
+                Effect: Allow
+                Action: elasticache:Connect
+                Resource:
+                  - !Sub arn:${AWS::Partition}:elasticache:${AWS::Region}:${AWS::AccountId}:serverlesscache:${CacheName}
+                  - !Sub arn:${AWS::Partition}:elasticache:${AWS::Region}:${AWS::AccountId}:user:default.iam-user
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: eic-upgrade-test-instance
+      Roles:
+        - !Ref InstanceRole
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: eic-upgrade-test
+      LaunchTemplateData:
+        ImageId: resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Arn: !GetAtt InstanceProfile.Arn
+        # A shutdown ends the instance. This is the backstop for a workflow run that dies before
+        # it terminates the instance.
+        InstanceInitiatedShutdownBehavior: terminate
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            shutdown -h +180
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            DeleteOnTermination: true
+            SubnetId: !Ref SubnetId
+            Groups:
+              - !Ref SecurityGroupId
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs:
+              VolumeSize: 30
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+
+  WorkflowRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: eic-upgrade-test-workflow
+      MaxSessionDuration: 7200
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:environment:AWS_UPGRADE_TEST
+      Policies:
+        - PolicyName: launch-and-run
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RunFromTheLaunchTemplate
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/${LaunchTemplate}
+              - Sid: RunInstancesUseTheseResources
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/${SubnetId}
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${SecurityGroupId}
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+              - Sid: RunOnlyTaggedInstances
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/purpose: eic-upgrade-test
+              - Sid: TagWhileLaunching
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                Condition:
+                  StringEquals:
+                    ec2:CreateAction: RunInstances
+              - Sid: ResolveTheImageParameter
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/canonical/ubuntu/server/24.04/*
+              - Sid: PassTheInstanceRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt InstanceRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ec2.amazonaws.com
+              - Sid: TerminateTaggedInstances
+                Effect: Allow
+                Action: ec2:TerminateInstances
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/purpose: eic-upgrade-test
+              - Sid: RunCommandsOnTaggedInstances
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/purpose: eic-upgrade-test
+              - Sid: RunCommandDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Sid: ReadCommandState
+                Effect: Allow
+                Action:
+                  - ssm:DescribeInstanceInformation
+                  - ssm:GetCommandInvocation
+                Resource: "*"
+
+Outputs:
+  WorkflowRoleArn:
+    Description: Set this as UPGRADE_TEST_ROLE_ARN in the AWS_UPGRADE_TEST environment.
+    Value: !GetAtt WorkflowRole.Arn
