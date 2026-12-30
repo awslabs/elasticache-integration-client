@@ -16,7 +16,8 @@ name: Live CI
 # this file takes effect after it merges.
 #
 # Both environments set AWS_REGION, LIVE_TEST_ROLE_ARN, ELASTICACHE_CACHE_HOST,
-# ELASTICACHE_CACHE_NAME and ELASTICACHE_TABLE_NAME.
+# ELASTICACHE_CACHE_NAME and ELASTICACHE_TABLE_NAME. The jobs create no deployment records. The
+# AWS_ACTIONS_PR approval still applies.
 on:
   push:
     branches: [main, "release-*"]
@@ -100,7 +101,10 @@ jobs:
     if: needs.changes.outputs.python == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
-    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    environment:
+      name: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
     permissions:
       contents: read
       id-token: write
@@ -155,7 +159,10 @@ jobs:
     if: needs.changes.outputs.node == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
-    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    environment:
+      name: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
     permissions:
       contents: read
       id-token: write
@@ -209,7 +216,10 @@ jobs:
     if: needs.changes.outputs.java == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
-    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    environment:
+      name: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
     permissions:
       contents: read
       id-token: write
@@ -259,7 +269,10 @@ jobs:
     if: needs.changes.outputs.dotnet == 'true'
     runs-on: [self-hosted, linux, eic-live]
     timeout-minutes: 30
-    environment: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+    environment:
+      name: ${{ github.event_name == 'pull_request_target' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
+      # A test run is not a deployment, so keep it out of the repository's deployment list.
+      deployment: false
     permissions:
       contents: read
       id-token: write
