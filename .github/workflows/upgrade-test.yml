@@ -49,7 +49,7 @@ jobs:
       NEW_VERSION: ${{ inputs.new_version }}
       REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
       # Clients to test. Each needs a script of the same name in scripts/upgrade-test.
-      CLIENTS: python
+      CLIENTS: python node
     steps:
       # The versions reach shell commands below, so accept nothing but a version tag.
       - name: Check the inputs
@@ -75,6 +75,8 @@ jobs:
             pypi_version=$(sed -E 's/^v//; s/-rc\.([0-9]+)$/rc\1/' <<< "$tag")
             curl -fsS -o /dev/null "https://pypi.org/pypi/aws-elasticache-integration-client/$pypi_version/json" \
               || { echo "::error::PyPI has no aws-elasticache-integration-client $pypi_version"; exit 1; }
+            curl -fsS -o /dev/null "https://registry.npmjs.org/@aws-sdk%2Faws-elasticache-integration-client/${tag#v}" \
+              || { echo "::error::npm has no @aws-sdk/aws-elasticache-integration-client ${tag#v}"; exit 1; }
           done
 
       - name: Configure AWS credentials
@@ -132,6 +134,13 @@ jobs:
           # Run Command returns only the first 24,000 characters of stdout. Keep them for the summary.
           apt-get update -qq > /dev/null
           apt-get install -y -qq git python3-venv > /dev/null
+          # Node.js 24, as in live-ci.yml. Ubuntu's own package is older.
+          node_dist=https://nodejs.org/dist/latest-v24.x
+          curl -fsSL "$node_dist/SHASUMS256.txt" | grep 'linux-x64.tar.xz$' > /tmp/node.sha256
+          node_tarball=$(awk '{print $2}' /tmp/node.sha256)
+          curl -fsSL -o "/tmp/$node_tarball" "$node_dist/$node_tarball"
+          (cd /tmp && sha256sum -c --quiet node.sha256)
+          tar -xJf "/tmp/$node_tarball" -C /usr/local --strip-components=1
           git clone --quiet "$REPOSITORY_URL" /opt/harness
           git -C /opt/harness checkout --quiet "$HARNESS_SHA"
           exec /opt/harness/scripts/upgrade-test/run.sh
