@@ -222,6 +222,16 @@ Tokens are valid for 15 minutes. The client signs a replacement in the backgroun
 
 Token signing and refresh come from the [ElastiCache developer toolkit](https://pypi.org/project/developer-toolkit-elasticache/).
 
+## Who can read cached data
+
+Cached DynamoDB responses are stored in your cache. Any client that can connect and authenticate to the cache can read them, whatever its DynamoDB permissions. DynamoDB checks permissions only when the cache calls DynamoDB, on a miss or a write.
+
+- An entry stays readable until its TTL expires. The TTL is the value the client set in `item_ttl`, `item_negative_ttl`, `query_ttl` or `scan_ttl`, or the default when it set none: 300 seconds for items, and 60 seconds for missing items, Query pages and Scan pages. A TTL can be up to 2147483647 seconds (about 68 years). One client's TTL applies to every client that reads the entry.
+- Revoking a principal's DynamoDB access does not remove entries already cached. Changes made to the table without going through the cache also stay hidden until the entry expires.
+- IAM conditions such as `dynamodb:LeadingKeys` and `dynamodb:Attributes` are checked only when the cache calls DynamoDB, not when it serves a cached entry.
+
+If principals with different DynamoDB access share a cache, use a separate cache for each group. Keep TTLs as short as your workload allows.
+
 ## Logging
 
 The client logs through the standard `logging` module, under the `aws_elasticache_integration_client` logger.

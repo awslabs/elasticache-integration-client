@@ -221,6 +221,16 @@ Grant the application's IAM identity `elasticache:Connect` on both the cache and
 
 The client verifies the cache's TLS certificate and hostname before signing in. It signs a fresh token for the initial authentication and for each reauthentication. If reauthentication is rejected, or the credential provider fails or takes longer than `CacheRequestTimeoutMs`, the client retries with backoff on the open connection. The connection closes only when the cache does not answer `AUTH` within `CacheRequestTimeoutMs` or sends an unexpected reply.
 
+## Who can read cached data
+
+Cached DynamoDB responses are stored in your cache. Any client that can connect and authenticate to the cache can read them, whatever its DynamoDB permissions. DynamoDB checks permissions only when the cache calls DynamoDB, on a miss or a write.
+
+- An entry stays readable until its TTL expires. The TTL is the value the client set in `ItemTtl`, `ItemNegativeTtl`, `QueryTtl` or `ScanTtl`, or the default when it set none: 300 seconds for items, and 60 seconds for missing items, Query pages and Scan pages. A TTL can be up to 2147483647 seconds (about 68 years). One client's TTL applies to every client that reads the entry.
+- Revoking a principal's DynamoDB access does not remove entries already cached. Changes made to the table without going through the cache also stay hidden until the entry expires.
+- IAM conditions such as `dynamodb:LeadingKeys` and `dynamodb:Attributes` are checked only when the cache calls DynamoDB, not when it serves a cached entry.
+
+If principals with different DynamoDB access share a cache, use a separate cache for each group. Keep TTLs as short as your workload allows.
+
 ## Logging
 
 The client emits diagnostic events through the `Amazon-ElastiCache-Integrations` .NET `EventSource`. Use an `EventListener` or `dotnet-trace` to capture them. A server error reply contributes only its code to a payload, because its text can echo what the client sent. Other failures appear as their exception message, which can come from the credential provider or the operating system. `ReauthenticationFailed` is written for the 1st, 100th, 200th, and so on consecutive failure, as in the other clients.
